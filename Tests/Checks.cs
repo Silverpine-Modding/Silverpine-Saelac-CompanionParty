@@ -18,7 +18,7 @@ namespace CompanionParty.Checks;
 [BepInDependency(Plugin.Id)]
 [BepInDependency("salt.silverpine.extradebug", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("salt.silverpine.dialogueimpersonator", BepInDependency.DependencyFlags.SoftDependency)]
-public sealed class Checks : BaseUnityPlugin
+public sealed partial class Checks : BaseUnityPlugin
 {
     private readonly List<string> passed = new();
     private bool rendered;
@@ -138,10 +138,11 @@ public sealed class Checks : BaseUnityPlugin
     }
     private static Button PartyButton(string name) => GameObject.Find("Companion Party UI")
         .GetComponentsInChildren<Button>().Single(b => b.name == name);
-    private void ClickPartyButton(string name)
+    private void ClickPartyButton(string name) => ClickPartyButton(PartyButton(name));
+    private void ClickPartyButton(Button b)
     {
         Canvas.ForceUpdateCanvases();
-        var b = PartyButton(name);
+        string name = b.name;
         var rect = (RectTransform)b.transform;
         var point = RectTransformUtility.WorldToScreenPoint(null, rect.TransformPoint(rect.rect.center));
         var pointer = new PointerEventData(EventSystem.current) { position = point, button = PointerEventData.InputButton.Left };
@@ -179,21 +180,51 @@ public sealed class Checks : BaseUnityPlugin
         AccessTools.Method(typeof(GameplayHost), "Postfix").Invoke(null, new object[] { Player.Instance });
         Check(Player.Instance.GetComponent<PartyRuntime>() && !initial, "Gameplay recreates the party UI driver after host destruction");
         box.isOpen = true;
-        var sample = new Item("Travel coat", "ui_test_coat", "", 1, ItemCategory.Clothing, ItemSound.Cloth, 1f,
-            new ItemComponent_Clothing(EquipmentSlotType.Chest, false, ItemComponent_Clothing.ClothingTier.Leather));
+        var sample = new Item("Travel coat", "ui_test_coat", "A mended travel coat.", 10, ItemCategory.Clothing, ItemSound.Cloth, 1f,
+            new ItemComponent_Clothing(EquipmentSlotType.Chest, false, ItemComponent_Clothing.ClothingTier.Leather),
+            new ItemComponent_Durability(100));
+        sample.GetItemComponent<ItemComponent_Durability>().Durability = 72;
         var wallet = Player.Instance.worldInventory.inventory;
         wallet.TryAddItem(sample);
         var hidden = new Item("HIDDEN_Fur", "ui_test_fur", "", 0, ItemCategory.Clothing, ItemSound.Cloth, 0f);
         wallet.TryAddItem(hidden);
         var savedTrait = new PackEntry { Name = "HIDDEN_Fur" };
         p.Items.Add(savedTrait);
+        var spare = new Item(sample.name, "ui_test_coat", "A spare coat.", 2, ItemCategory.Clothing, ItemSound.Cloth, 1f);
+        var icon = Sprite.Create(Texture2D.whiteTexture, new Rect(0, 0, 1, 1), new Vector2(.5f, .5f));
+        var iconProvider = new ItemComponent_Pickupable();
+        Traverse.Create(iconProvider).Field("sprite").SetValue(icon);
+        spare.AddItemComponent(iconProvider);
+        wallet.TryAddItem(spare);
+        choices.Single(c => c.label == "Gift an item").callback();
+        var copies = GameObject.Find("Player pack").GetComponentsInChildren<Button>().Where(b => b.name == sample.name).ToArray();
+        ClickPartyButton(copies[1]);
+        Check(PaneContains("Item details", spare.GetFinalDescription()), "Gift selection distinguishes two physical coats with the same name");
+        Check(GameObject.Find("Item artwork").GetComponentInChildren<Image>()?.sprite == icon &&
+            !GameObject.Find("Item model"), "An item with only a provider sprite shows its own icon");
+        ClickPartyButton("Back to packs");
+        ClickPartyButton(copies[0]);
+        Check(PaneContains("Item details", sample.GetFinalName()) && PaneContains("Item details", sample.GetFinalDescription()) &&
+            PaneContains("Item details", $"Bulk  1     Value  {sample.GetFinalValue()} gold") && wallet.ContainsItem(spare) && wallet.ContainsItem(sample),
+            "Gift inspection displays the selected coat's wear, armor, description and value without transferring it");
+        spare.RemoveItemFromInventory();
+        UnityEngine.Object.Destroy(icon);
+        ClickPartyButton("Close");
         choices.Single(c => c.label == "Manage gear").callback();
         Check(PartyUI.Opened && PartyButton("Equipment") && Player.Instance.IsInputBlocked(), "Manage gear opens over the conversation and blocks player input");
         Check(PaneContains("Player pack", "Travel coat") && PaneContains("Follower pack", "Empty") &&
             !PaneContains("Player pack", "HIDDEN_Fur") && !PaneContains("Follower pack", "HIDDEN_Fur") &&
             !p.Accept(hidden, true) && wallet.ContainsItem(hidden), "Each pack shows its owner's items and protects hidden racial items");
+        ClickPartyButton("Travel coat");
+        // Narrow viewports dedicate the pack area to the inspector.
+        if (!GameObject.Find("Player pack")) ClickPartyButton("Back to packs");
         ClickPartyButton("Lend");
+        Check(!GameObject.Find("Item details"), "Transferring the inspected copy clears its old pack selection");
         Check(PaneContains("Follower pack", "Travel coat (loan)") && PaneContains("Player pack", "Empty"), "Lending moves the item between the two displayed packs");
+        ClickPartyButton("Travel coat (loan)");
+        Check(PaneContains("Item details", sample.GetFinalDescription()) && p.Pack.ContainsItem(sample) && p.Wears(EquipmentSlotType.Chest) == null,
+            "Inspecting a loan from the follower pack preserves its ownership and equipment slot");
+        ClickPartyButton("Back to packs");
         ClickPartyButton("Equip");
         Check(p.ManagesOutfit && actor.isNude, "Previewing a garment preserves the actual unloaded outfit until confirmed");
         using (PartySkillApi.Register("checks.preview", (_, member) => new PartySkillBonuses { AttackDamage = member == actor ? 3 : 0 }))
@@ -237,6 +268,27 @@ public sealed class Checks : BaseUnityPlugin
         PartyUI.OpenRoster(tool); ClickPartyButton("Close");
         Check(released && tool.IsClosed, "Closing the roster releases the inventory Mods session");
         PauseMenuManager.Instance.open = false;
+    }
+    private System.Collections.IEnumerator CheckRotatingPreview(Item item)
+    {
+        float deadline = Time.realtimeSinceStartup + 8;
+        var pane = GameObject.Find("Item details");
+        while (!pane.GetComponentInChildren<RawImage>() && Time.realtimeSinceStartup < deadline) yield return null;
+        var image = pane.GetComponentInChildren<RawImage>();
+        var texture = image?.texture as RenderTexture;
+        Check(texture && texture.IsCreated(), item.name + " renders to an independent model texture");
+        var active = RenderTexture.active;
+        RenderTexture.active = texture;
+        var pixels = new Texture2D(texture.width, texture.height, TextureFormat.RGBA32, false);
+        pixels.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0);
+        RenderTexture.active = active;
+        Check(pixels.GetPixels32().Any(pixel => pixel.a > 32), item.name + " has visible model pixels in the inspector");
+        UnityEngine.Object.Destroy(pixels);
+        var turntable = GameObject.Find("Party item preview stage").transform.Find("Turntable");
+        var rotation = turntable.rotation;
+        yield return new WaitForSecondsRealtime(.2f);
+        Check(Quaternion.Angle(rotation, turntable.rotation) > 1 && item.inventory.ContainsItem(item),
+            item.name + " rotates during conversation while staying in its original pack");
     }
     private static bool PaneContains(string pane, string label) =>
         GameObject.Find(pane).GetComponentsInChildren<TextMeshProUGUI>().Any(t => t.text == label);
@@ -361,6 +413,14 @@ public sealed class Checks : BaseUnityPlugin
         end = Time.realtimeSinceStartup + 5;
         while (!layout.GetComponent<CanvasGroup>().blocksRaycasts && Time.realtimeSinceStartup < end) yield return null;
         var gear = layout.GetComponentsInChildren<Button>().Single(b => b.GetComponentInChildren<TextMeshProUGUI>()?.text == "Manage gear");
+        var wallet = player.worldInventory.inventory;
+        var sword = ItemLibrary.GetItemByName("Iron Sword", true);
+        sword.name = "Inspection sword";
+        wallet.TryAddItem(sword);
+        wallet.items.Remove(sword); wallet.items.Insert(0, sword);
+        bool loader = Chainloader.PluginInfos.ContainsKey(GearMods.Loader);
+        var triangle = loader ? ItemLibrary.GetItemByName("Inspection Triangle", true) : null;
+        if (triangle != null) { wallet.TryAddItem(triangle); wallet.items.Remove(triangle); wallet.items.Insert(1, triangle); }
         for (int i = 0; i < 20; i++) p.Items.Add(new PackEntry { Name = "Stored item " + i });
         Check(gear.IsInteractable() && layout.GetComponent<CanvasGroup>().blocksRaycasts, "Manage gear is enabled in the open native conversation menu");
         ExecuteEvents.Execute(gear.gameObject, new PointerEventData(EventSystem.current), ExecuteEvents.pointerClickHandler);
@@ -378,6 +438,35 @@ public sealed class Checks : BaseUnityPlugin
         left.verticalNormalizedPosition = 0;
         Canvas.ForceUpdateCanvases();
         Check(left.content.anchoredPosition.y > 0 && Mathf.Abs(rightY - right.content.anchoredPosition.y) < 1, "Follower pack scrolls independently");
+        float leftY = left.content.anchoredPosition.y;
+        var spinner = SpinningItemManager.Instance;
+        var priorTexture = Fields.Read<RenderTexture>(spinner, "currentRenderTexture");
+        ClickPartyButton(sword.name);
+        var inspection = CheckRotatingPreview(sword);
+        while (inspection.MoveNext()) yield return inspection.Current;
+        Check(!InventoryUI.Instance.open && Fields.Read<RenderTexture>(spinner, "currentRenderTexture") == priorTexture &&
+            PaneContains("Item details", sword.GetFinalDescription()), "Conversation preview leaves the native inventory and its camera alone");
+        var panel = (RectTransform)GameObject.Find("Party panel").transform;
+        var normalSize = panel.sizeDelta;
+        panel.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 760);
+        PartyUI.Refresh(); Canvas.ForceUpdateCanvases();
+        Check(!left.gameObject.activeInHierarchy && !right.gameObject.activeInHierarchy && PartyButton("Back to packs").IsActive(),
+            "The narrow layout gives item details the pack area and keeps Back to packs accessible");
+        ClickPartyButton("Back to packs");
+        panel.sizeDelta = normalSize;
+        yield return null; yield return null;
+        if (triangle != null)
+        {
+            ClickPartyButton(triangle.name);
+            inspection = CheckRotatingPreview(triangle);
+            while (inspection.MoveNext()) yield return inspection.Current;
+            ClickPartyButton("Back to packs");
+            triangle.RemoveItemFromInventory();
+        }
+        yield return null; yield return null;
+        Check(!GameObject.Find("Party item preview stage") && Mathf.Abs(left.content.anchoredPosition.y - leftY) < 1 &&
+            Mathf.Abs(right.content.anchoredPosition.y - rightY) < 1, "Closing inspection releases the 3D stage and preserves both pack scroll positions");
+        sword.RemoveItemFromInventory();
         p.Items.RemoveAll(e => e.Name.StartsWith("Stored item "));
         var outfitCheck = CheckPortraits(actor, p, player, box);
         while (outfitCheck.MoveNext()) yield return outfitCheck.Current;
@@ -530,6 +619,84 @@ public sealed class Checks : BaseUnityPlugin
             homeGuard != homeArrival && (homeArrival - homeGuard).sqrMagnitude <= 9 &&
             map.GetPositionWorldTile(homeGuard) == map.worldTiles[origin], "An ordinary border crossing brings the follower through on the arrival side");
         CheckPartySkills(actor, followers[0].Actor);
+        var crossing = CheckMovingCustomFollower(map, origin, destination);
+        while (crossing.MoveNext()) yield return crossing.Current;
+    }
+
+    private System.Collections.IEnumerator CheckMovingCustomFollower(DungeonGenerationManager map, Vector2Int origin, Vector2Int away)
+    {
+        var east = origin + Vector2Int.right;
+        if (map.worldTiles.TryGetValue(east, out var tile) && !tile.IsDungeonInstance()) away = east;
+        map.EnterWorldTile(away, map.GetTravelTargetPosition(away));
+        var spot = map.GetTravelTargetPosition(away) + new Vector2Int(-48, 47);
+        var prefab = SerializationManager.GetPrefabFromName("prefab_npc_custom");
+        var instance = UnityEngine.Object.Instantiate(prefab, spot.ToVector3(prefab.transform.position.z), prefab.transform.rotation);
+        var npc = instance.GetComponent<NeuralNPC>();
+        var handler = instance.GetComponent<CustomNPCHandler>();
+        npc.npcName = handler.slot = NPCName.CustomNPCSlot1;
+        handler.customContentName = "Crossing fixture";
+        NeuralNPC.neuralNPCs.Add(npc.npcName, npc);
+        var routine = instance.GetComponent<NPCRoutineExecutor>();
+        routine.currentRoutine = new NPCRoutine("waiting", "waiting", "waiting", spot) { executor = routine };
+        yield return null;
+        Check(PartyApi.Recruit(npc), "The custom NPC prefab joins the party before travelling");
+        var mover = npc.GetComponent<EntityMover>();
+        var actions = Fields.Read<List<QueueAction>>(ActionQueue.Instance, "queueActions");
+        var direction = new[] { Direction.Up, Direction.Down, Direction.Right, Direction.Left }
+            .First(d => !TurfCollider.HasImpassableCollider(spot.GetDirectionPosition(d)));
+        var next = spot.GetDirectionPosition(direction);
+        TravelStepWitness NewWitness()
+        {
+            var go = new GameObject("Travel step witness");
+            go.transform.position = next.ToVector3(0);
+            go.AddComponent<TurfRegistrar>().Register();
+            return go.AddComponent<TravelStepWitness>();
+        }
+        var unloaded = NewWitness();
+        var surviving = NewWitness();
+        Check(mover.TryMove(direction), "Native movement queues a step with two terrain callbacks");
+        var step = actions.Single(a => a.queuer == instance && a.priority == ActionQueuePriority.Movement);
+        actions.Remove(step);
+        step.beforeCallback();
+        Check(mover.moving && !Turfs.GetTurfGameObjects(spot).Contains(instance), $"Silverpine removes a walking follower from its departure tile {spot}");
+        string failure = null;
+        int journeys = 0;
+        void CountArrivals(Player player, PartyActivity activity, IReadOnlyList<NeuralNPC> members)
+        {
+            if (activity == PartyActivity.TravelledTogether && members.Contains(npc)) journeys++;
+        }
+        void Capture(string message, string trace, LogType type)
+        {
+            if (message.StartsWith("Failed to unregister " + instance.name)) failure = message;
+        }
+        Application.logMessageReceived += Capture;
+        PartySkillApi.PlayerActivity += CountArrivals;
+        try
+        {
+            int departureTurn = Combat.Turn;
+            map.EnterWorldTile(origin, map.GetTravelTargetPosition(origin));
+            Check(failure == null && npc.transform.GetVector2IntPosition() == spot,
+                "Crossing waits for the native step before trying to remove the NPC again. " + failure);
+            UnityEngine.Object.DestroyImmediate(unloaded.gameObject);
+            yield return step.longAction;
+            step.afterCallback();
+            Check(!mover.moving && surviving.Calls == 1, "The queued step finishes and calls its surviving terrain handler once");
+            float deadline = Time.realtimeSinceStartup + 3;
+            while (map.GetPositionWorldTile(npc.transform.GetVector2IntPosition()) != map.worldTiles[origin] &&
+                Time.realtimeSinceStartup < deadline) yield return null;
+            var landed = npc.transform.GetVector2IntPosition();
+            var playerPos = Player.Instance.transform.GetVector2IntPosition();
+            Check(failure == null && Combat.Turn == departureTurn && landed != playerPos && (landed - playerPos).sqrMagnitude <= 9 &&
+                Turfs.GetTurfGameObjects(landed).Count(g => g == instance) == 1 &&
+                !Turfs.GetTurfGameObjects(next).Contains(instance) && journeys == 1,
+                "A custom follower finishes its step and arrives registered exactly once without another player turn");
+        }
+        finally
+        {
+            Application.logMessageReceived -= Capture;
+            PartySkillApi.PlayerActivity -= CountArrivals;
+            if (surviving) UnityEngine.Object.Destroy(surviving.gameObject);
+        }
     }
     private void CheckPartySkills(NeuralNPC actor, NeuralNPC other)
     {
@@ -965,6 +1132,7 @@ public sealed class Checks : BaseUnityPlugin
         Outfit.ApplyNativeState(p, true);
         CheckConversation(actor, p, merchant.inventory);
         Check(Stats.Read(p).MaxHP == 85 && Stats.Read(p).NightSight, "playerSILC racial stats and night vision resolved");
+        CheckRacialIntegration(actor, p, hero);
         var armour = new Item("Test Coat", "sprite_test", "", 20, ItemCategory.Clothing, ItemSound.Cloth, 1f,
             new ItemComponent_Clothing(EquipmentSlotType.Chest, false, ItemComponent_Clothing.ClothingTier.Leather),
             new ItemComponent_SpecialVisibleClothing("A buckle sits on %HIS% shoulder"),

@@ -45,6 +45,7 @@ internal static class Supplies
     internal static void Tick(Companion p)
     {
         var stats = Stats.Read(p);
+        p.ApplyLimits(stats);
         foreach (var e in p.Items.Where(e => e.Item != null).ToArray())
         {
             var expiration = e.Item.GetItemComponent<ItemComponent_Expirable>();

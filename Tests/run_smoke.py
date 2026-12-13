@@ -6,6 +6,7 @@ Awake, before loading a player save. Set PARTY_QA_KEEP=1 to retain the test play
 import os
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = Path(__file__).resolve().parents[1]
+
+def write_inspection_model(path):
+    points = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0, 0.5, 0)]
+    # Both windings stay visible when the inventory material culls backfaces.
+    positions = b"".join(struct.pack("<3f", *p) for p in points + points[::-1])
+    scene = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+             "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+             "materials": [{"doubleSided": True}], "buffers": [{"byteLength": len(positions)}],
+             "bufferViews": [{"buffer": 0, "byteLength": len(positions)}],
+             "accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
+                            "min": [-0.5, -0.5, 0], "max": [0.5, 0.5, 0]}]}
+    data = json.dumps(scene).encode()
+    data += b" " * (-len(data) % 4)
+    path.write_bytes(struct.pack("<4sIIII", b"glTF", 2, 28 + len(data) + len(positions), len(data), 0x4e4f534a)
+                     + data + struct.pack("<II", len(positions), 0x004e4942) + positions)
 
 
 def copy_tree(source, destination):
@@ -62,6 +78,11 @@ def run():
                       revealing={"fullyCoversChest": True, "fullyCoversWaist": True})
         (definitions / "items.json").write_text(json.dumps({"packId": "party.test", "items": [coat, cape, under, trousers, mantle]}))
         copy_tree(ROOT / "BepInEx/plugins/ModdingTools", plugins / "ModdingTools")
+        runtime_tools = os.environ.get("PARTY_QA_RUNTIME_TOOLS") or os.environ.get("ModdingToolsDll")
+        if runtime_tools:
+            target = plugins / "ModdingTools/ModdingTools.dll"
+            target.unlink()  # Detach the disposable player's hard link before replacing it.
+            shutil.copy2(runtime_tools, target)
         shutil.copy2(PROJECT / "bin/Release/netstandard2.1/CompanionParty.dll", plugins)
         shutil.copy2(PROJECT / "Tests/bin/Release/netstandard2.1/CompanionParty.Checks.dll", plugins)
         optional = ("CustomItemLoader", "AdditionalEquipmentSlots", "AttributeExpansion")
@@ -93,6 +114,15 @@ def run():
                 copy_tree(ROOT / "BepInEx/plugins" / name, plugins / name)
             if len(sys.argv) > 1 and label not in sys.argv[1:]:
                 continue
+            racial_mod = Path(os.environ.get("PARTY_QA_RACIAL_MOD") or
+                             ROOT / "BepInEx/plugins/SaltyRacialTraits/SaltyRacialTraits.dll")
+            if label == "all" and racial_mod.is_file():
+                shutil.copy2(racial_mod, plugins / "SaltyRacialTraits.dll")
+            if label == "rendered-party":
+                write_inspection_model(definitions / "triangle.glb")
+                fixture = {"id": "triangle", "name": "Inspection Triangle", "model": "triangle.glb"}
+                (definitions / "items.json").write_text(json.dumps({"packId": "party.test",
+                    "items": [coat, cape, under, trousers, mantle, fixture]}))
             report = directory / "party-checks.log"
             report.unlink(missing_ok=True)
             cmd = [str(directory / "Silverpine.exe"), "-batchmode", "-nographics",
@@ -117,6 +147,8 @@ def run():
                     if logfile.exists():
                         print(logfile.read_text(encoding="utf-8-sig", errors="replace")[-9000:])
                 raise RuntimeError("Headless party checks failed in " + label)
+            if label == "all":
+                (plugins / "SaltyRacialTraits.dll").unlink(missing_ok=True)
     except BaseException:
         print("Retained failed test player:", directory, flush=True)
         raise

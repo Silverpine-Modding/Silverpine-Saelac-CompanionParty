@@ -29,6 +29,8 @@ internal static class GearMods
     internal const string Revealing = "renegadex.silverpine.revealing";
     private static MethodInfo findItem, findSlot, allSlots, getModifier;
     private static MethodInfo findAppearance, isUnderTop, isUnderWaist;
+    private static MethodInfo inheritedVisual, remapPreviewMaterials;
+    private static IDictionary customModels;
     private static PropertyInfo slotId;
     private static IDictionary basics;
     internal static bool Expanded;
@@ -48,6 +50,11 @@ internal static class GearMods
         if (!Chainloader.PluginInfos.TryGetValue(Loader, out var info)) return;
         var dll = info.Instance.GetType().Assembly;
         Type LoaderType(string name) => dll.GetType("SilverpineMods.CustomItemLoader." + name);
+        inheritedVisual = AccessTools.DeclaredMethod(info.Instance.GetType(), "TryGetInheritedVisualSource");
+        var spin = LoaderType("CustomGlbInventorySpin");
+        if (spin != null) customModels = AccessTools.Field(spin, "Definitions")?.GetValue(null) as IDictionary;
+        var renderer = LoaderType("GlbThumbnailRenderer");
+        if (renderer != null) remapPreviewMaterials = AccessTools.DeclaredMethod(renderer, "RemapMaterials");
         var registry = LoaderType("CustomEquipmentSlotRegistry");
         findItem = LoaderType("CustomItemApi")?.GetMethod("TryGetItem");
         findSlot = registry?.GetMethods().FirstOrDefault(m => m.Name == "TryGetSlot" && m.GetParameters()[0].ParameterType == typeof(int));
@@ -56,6 +63,32 @@ internal static class GearMods
         getModifier = LoaderType("CustomAttributeModifierApi")?.GetMethod("GetModifier");
         basics = AccessTools.Field(info.Instance.GetType(), "AttributeModifiers")?.GetValue(null) as IDictionary;
     }
+    internal static Item PreviewSource(Item item)
+    {
+        if (inheritedVisual == null || !item.spriteName.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) return item;
+        var visited = new HashSet<Item>();
+        object[] args = { item, null };
+        while (visited.Add(item) && inheritedVisual.Invoke(null, args) is true && args[1] is Item parent)
+        {
+            item = parent;
+            args[0] = item;
+        }
+        return item;
+    }
+    internal static string PreviewModel(string key, out Vector3 rotation, out float zoom)
+    {
+        rotation = Vector3.zero; zoom = 1;
+        if (customModels?[key] is not object model) return null;
+        var settings = AccessTools.Property(model.GetType(), "Settings")?.GetValue(model);
+        if (settings != null)
+        {
+            if (AccessTools.Property(settings.GetType(), "Rotation")?.GetValue(settings) is Vector3 angle) rotation = angle;
+            zoom = Fields.Read(settings, "zoom", 1f);
+        }
+        return AccessTools.Property(model.GetType(), "ModelPath")?.GetValue(model) as string;
+    }
+    internal static void ApplyPreviewMaterials(GLTFast.GltfImport model, Renderer[] renderers, List<UnityEngine.Object> temporary) =>
+        remapPreviewMaterials?.Invoke(null, new object[] { model, renderers, temporary });
     internal static bool Available(string sprite, int slot)
     {
         if (sprite?.StartsWith("custom:", StringComparison.OrdinalIgnoreCase) == true &&
@@ -137,36 +170,34 @@ internal sealed class Stats
     internal bool Claws, NightSight, Glow, Slow, ColdSensitive;
     internal int Consumption;
     internal float Knowledge, CustomPotency;
+    private int racialRevision;
     private static readonly MethodInfo ArmorValues = AccessTools.Method(typeof(ItemComponent_Clothing), "GetArmorValues");
     internal static Stats Read(Companion person)
     {
         int turn = WorldInfoManager.Instance ? WorldInfoManager.Instance.TotalTurnCount : -1;
-        if (person.CachedStats != null && person.StatsTurn == turn) return person.CachedStats;
-        var result = new Stats();
-        if (person.Actor != null)
+        int revision = NpcRacials.Revision;
+        if (person.CachedStats != null && person.StatsTurn == turn && person.CachedStats.racialRevision == revision)
+            return person.CachedStats;
+        var result = new Stats { racialRevision = revision };
+        foreach (var racial in NpcRacials.Selection(person.Actor).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var custom = person.Actor.GetComponent<CustomNPCHandler>();
-            string name = custom != null ? custom.customContentName : person.Actor.GetFinalName();
-            if (CustomContentDefinition_NPC.loaded.TryGetValue(name, out var def) && def.enabled &&
-                CustomContentDefinition_PlayerCharacter.loaded.TryGetValue(def.customPlayerCharacterDefinitionName, out var pc))
-                foreach (var racial in pc.racials.Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    switch (racial.Replace("Racial_", "").Replace("_", "").Replace(" ", "").ToLowerInvariant())
-                    {
-                        case "hollowbones": result.MaxHP -= 15; break;
-                        case "thickskin": result.Armor[(int)DamageType.Normal]++; break;
-                        case "fur": result.Armor[(int)DamageType.Frost]++; break;
-                        case "largeclaws": result.Claws = true; break;
-                        case "nightvision": result.NightSight = true; break;
-                        case "bioluminescence": result.Glow = true; break;
-                        case "slow": result.Slow = true; break;
-                        case "coldweakness": result.ColdSensitive = true; break;
-                    }
-                }
+            if (string.IsNullOrWhiteSpace(racial) || racial.StartsWith("modtools.racial:", StringComparison.Ordinal)) continue;
+            switch (racial.Replace("Racial_", "").Replace("_", "").Replace(" ", "").ToLowerInvariant())
+            {
+                case "hollowbones": result.MaxHP -= 15; break;
+                case "thickskin": result.Armor[(int)DamageType.Normal]++; break;
+                case "fur": result.Armor[(int)DamageType.Frost]++; break;
+                case "largeclaws": result.Claws = true; break;
+                case "nightvision": result.NightSight = true; break;
+                case "bioluminescence": result.Glow = true; break;
+                case "slow": result.Slow = true; break;
+                case "coldweakness": result.ColdSensitive = true; break;
+            }
         }
         foreach (var entry in person.Worn) result.Add(entry.Item);
         if (person.Recruited)
             foreach (var benefit in person.SkillBonuses) result.Add(benefit);
+        NpcRacials.AddModifiers(person.Actor, result);
         result.MaxHP = Math.Max(1, result.MaxHP);
         result.MaxEnergy = Math.Max(1, result.MaxEnergy);
         result.Capacity = Math.Max(1, result.Capacity);
@@ -238,7 +269,7 @@ internal sealed class Stats
     }
     internal static string Describe(Stats s) =>
         $"Max HP {s.MaxHP}   Energy {s.MaxEnergy}   Carry {s.Capacity}\nArmor   Normal {s.Armor[0]}   Fire {s.Armor[2]}   Frost {s.Armor[3]}\n" +
-        (s.AttackDamage > 0 ? $"Attack damage +{s.AttackDamage}\n" : "") +
+        (s.AttackDamage != 0 ? $"Attack damage {s.AttackDamage:+0;-0;0}\n" : "") +
         $"Crit bonus {s.Crit:P0}   Parry {s.Parry:P0}   Reflect {s.Reflect:P0}   Potion potency {s.Potency:P0}\n" +
         $"Regen {s.Regen:0.##}/turn   Extra step {s.Speed:P0}   Preserve gear {s.Preserve:P0}   Sales {s.Sell:+0%;-0%;0%}   Rapport {s.Social:P0}";
 }

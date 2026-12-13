@@ -25,6 +25,10 @@ internal static class PartyUI
     private static string message;
     private static TextMeshProUGUI summary;
     private static ScrollRect followerList, playerList;
+    private static RectTransform packs, details;
+    private static Item inspected;
+    private static Inventory inspectedPack;
+    private static Button inspectedButton;
     private static Vector2 packOffsets;
     private static ModToolSession session;
     private static readonly List<HudRow> rows = new();
@@ -41,7 +45,10 @@ internal static class PartyUI
             (PauseMenuManager.Instance.open && session == null) || (DialogBox.Instance.isOpen && !sourceDialog))
             lastCoveredFrame = Time.frameCount;
         // The upper menu may process its own Escape earlier in this frame.
-        if (pressed && Time.frameCount > lastCoveredFrame + 1) Close();
+        if (pressed && Time.frameCount > lastCoveredFrame + 1)
+        {
+            if (details) ClearInspection(); else Close();
+        }
     }
 
     private sealed class HudRow
@@ -109,6 +116,10 @@ internal static class PartyUI
             bool near = Near();
             if (near != nearLast || selected.Down != downLast) Rebuild();
             if (summary) summary.text = Summary();
+            if (details)
+            {
+                if (StillInPack()) FitInspector(); else Rebuild();
+            }
         }
         bool show = !Opened && !PauseMenuManager.Instance.open && !DialogBox.Instance.isOpen;
         if (!show) { if (hud) hud.gameObject.SetActive(false); return; }
@@ -158,6 +169,7 @@ internal static class PartyUI
     internal static void OpenRoster(ModToolSession tool = null)
     {
         if (!Plugin.Ready) { tool?.Close(); return; }
+        ClearInspection();
         if (tool != null && tool != session)
         {
             Close(); session = tool;
@@ -173,6 +185,7 @@ internal static class PartyUI
     }
     private static void ShowPerson(Companion p, Page destination, bool onlyGive = false)
     {
+        ClearInspection();
         followerList = playerList = null; packOffsets = Vector2.zero;
         selected = p; giftOnly = onlyGive; page = destination; preview = null; message = "";
         Show();
@@ -193,8 +206,9 @@ internal static class PartyUI
     }
     internal static void Close()
     {
+        ClearInspection();
         if (overlay) Remove(overlay.gameObject);
-        overlay = panel = body = null; summary = null; selected = null; preview = null;
+        overlay = panel = body = packs = null; summary = null; selected = null; preview = null;
         followerList = playerList = null; packOffsets = Vector2.zero;
         sourceDialog = null;
         if (root && gameplayCanvas && root.parent != gameplayCanvas)
@@ -232,10 +246,13 @@ internal static class PartyUI
         if (followerList && playerList)
             packOffsets = new Vector2(followerList.content.anchoredPosition.y, playerList.content.anchoredPosition.y);
         followerList = playerList = null;
+        if (page != Page.Inventory || !StillInPack()) ClearInspection();
+        packs = details = null; inspectedButton = null;
         if (panel) Remove(panel.gameObject);
         panel = Rect("Party panel", overlay);
         // Relative anchors keep the window and Close button on screen after a resize.
-        panel.anchorMin = new Vector2(.12f, .15f); panel.anchorMax = new Vector2(.88f, .85f);
+        float margin = page == Page.Inventory ? .03f : .12f;
+        panel.anchorMin = new Vector2(margin, .15f); panel.anchorMax = new Vector2(1 - margin, .85f);
         panel.offsetMin = panel.offsetMax = Vector2.zero;
         Background(panel, Surface); Vertical(panel, 6);
         panel.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(16, 16, 12, 12);
@@ -283,9 +300,12 @@ internal static class PartyUI
         if (!string.IsNullOrEmpty(message)) Line(panel, message);
         if (page == Page.Inventory && packOffsets.sqrMagnitude > 0)
         {
+            // ScrollRect needs an active viewport to measure overflow after a rebuild.
+            if (!packs.gameObject.activeSelf) packs.gameObject.SetActive(true);
             Canvas.ForceUpdateCanvases();
             RestorePackOffset(followerList, packOffsets.x);
             RestorePackOffset(playerList, packOffsets.y);
+            if (details) FitInspector();
         }
     }
     private static void LocalButton(Transform parent, string label, Action action, float width = -1, bool enabled = true, bool chosen = false)
@@ -302,6 +322,8 @@ internal static class PartyUI
     private static void Orders()
     {
         var p = selected;
+        if (CompanionBattleApi.OpenOrders != null)
+            LocalButton(body, "Battle orders", () => { var npc = p.Actor; Close(); CompanionBattleApi.OpenOrders?.Invoke(npc); });
         if (p.Down)
         {
             LocalButton(body, "Help up", () => {
@@ -332,13 +354,14 @@ internal static class PartyUI
     private static void Inventory()
     {
         var p = selected;
+        packs = Rect("Packs", body); Stretch(packs);
         followerList = PackPane(p.Name + "’s pack", true);
         playerList = PackPane("Your pack", false);
         var wallet = Player.Instance.worldInventory.inventory;
         foreach (var item in wallet.items.Where(i => PackEntry.IsVisibleName(i?.name)))
         {
             var row = Row(playerList.content);
-            Line(row, item.name + (Player.Instance.IsItemEquipped(item) ? " (equipped)" : ""));
+            InspectButton(row, item.name + (Player.Instance.IsItemEquipped(item) ? " (equipped)" : ""), item, wallet);
             bool fits = p.Pack.CanAddItem(item);
             LocalButton(row, "Give", () => Transfer(p, item, false), 66, fits);
             if (!giftOnly) LocalButton(row, "Lend", () => Transfer(p, item, true), 66, fits);
@@ -347,8 +370,9 @@ internal static class PartyUI
         foreach (var entry in p.Items.Where(e => e.Visible))
         {
             var row = Row(followerList.content);
-            Line(row, entry.Name + (entry.Item == null ? " (content unavailable)" : entry.Slot != 0 ? " (equipped)" : entry.Loan ? " (loan)" : ""));
-            if (giftOnly || entry.Item == null) continue;
+            if (entry.Item == null) { Line(row, entry.Name + " (content unavailable)"); continue; }
+            InspectButton(row, entry.Name + (entry.Slot != 0 ? " (equipped)" : entry.Loan ? " (loan)" : ""), entry.Item, p.Pack);
+            if (giftOnly) continue;
             if (entry.Item.GetEquipmentSlotType() != EquipmentSlotType.NotEquipable)
                 LocalButton(row, entry.Slot == 0 ? "Equip" : "Unequip", () => {
                     if (entry.Slot == 0) { preview = entry; page = Page.Equipment; }
@@ -361,10 +385,75 @@ internal static class PartyUI
             }, 85);
         }
         if (followerList.content.childCount == 0) Line(followerList.content, "Empty");
+        if (inspected != null) ShowInspection();
     }
+    private static bool StillInPack() => inspected != null && inspected.inventory == inspectedPack &&
+        inspectedPack != null && inspectedPack.ContainsItem(inspected);
+
+    private static void InspectButton(RectTransform row, string caption, Item item, Inventory owner)
+    {
+        Button button = null;
+        button = Button(row, caption, () =>
+        {
+            if (item.inventory != owner || !owner.ContainsItem(item)) { Rebuild(); return; }
+            if (inspected == item && details) return;
+            if (inspectedButton) inspectedButton.targetGraphic.color = Control;
+            inspected = item; inspectedPack = owner; inspectedButton = button;
+            button.targetGraphic.color = Accent;
+            ShowInspection();
+        }, chosen: item == inspected);
+        button.GetComponentInChildren<TextMeshProUGUI>().alignment = TextAlignmentOptions.MidlineLeft;
+        if (item == inspected) inspectedButton = button;
+    }
+
+    private static void ClearInspection()
+    {
+        if (details) Remove(details.gameObject);
+        if (packs) { Stretch(packs); packs.gameObject.SetActive(true); }
+        if (inspectedButton) inspectedButton.targetGraphic.color = Control;
+        inspected = null; inspectedPack = null; inspectedButton = null; details = null;
+    }
+
+    private static void ShowInspection()
+    {
+        if (details) Remove(details.gameObject);
+        details = Rect("Item details", body);
+        Background(details, new Color(.13f, .16f, .19f));
+        Vertical(details, 6);
+        details.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(10, 10, 6, 6);
+        var viewport = Rect("Item information", details);
+        viewport.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
+        var content = Scroll(viewport);
+        var name = DetailText(content, "Item name", inspected.GetFinalName(), 20);
+        name.fontStyle = FontStyles.Bold;
+        var art = Rect("Item artwork", content);
+        art.gameObject.AddComponent<PackItemPreview>().Show(inspected);
+        DetailText(content, "Bulk and value", $"Bulk  {inspected.bulk:0.##}     Value  {inspected.GetFinalValue()} gold");
+        DetailText(content, "Item description", inspected.GetFinalDescription());
+        Button(details, "Back to packs", ClearInspection);
+        FitInspector();
+    }
+
+    private static TextMeshProUGUI DetailText(Transform parent, string label, string value, float size = 17)
+    {
+        var text = Text(Rect(label, parent), value, size);
+        text.richText = true; text.enableWordWrapping = true; text.overflowMode = TextOverflowModes.Overflow;
+        return text;
+    }
+
+    private static void FitInspector()
+    {
+        // On a narrow window give details their own page, preserving both pack scroll positions.
+        bool sideBySide = panel.rect.width >= 1080;
+        if (packs.gameObject.activeSelf != sideBySide) packs.gameObject.SetActive(sideBySide);
+        packs.anchorMax = new Vector2(sideBySide ? .67f : 1f, 1);
+        details.anchorMin = new Vector2(sideBySide ? .67f : 0, 0); details.anchorMax = Vector2.one;
+        details.offsetMin = new Vector2(sideBySide ? 6 : 0, 0); details.offsetMax = Vector2.zero;
+    }
+
     private static ScrollRect PackPane(string heading, bool left)
     {
-        var pane = Rect(left ? "Follower pack" : "Player pack", body);
+        var pane = Rect(left ? "Follower pack" : "Player pack", packs);
         pane.anchorMin = new Vector2(left ? 0 : .5f, 0);
         pane.anchorMax = new Vector2(left ? .5f : 1, 1);
         pane.offsetMin = new Vector2(left ? 0 : 5, 0);

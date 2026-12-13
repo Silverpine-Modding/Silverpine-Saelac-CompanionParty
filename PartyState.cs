@@ -126,7 +126,11 @@ public sealed class Companion
     internal void Clamp(bool preserveNativeAppearance = false)
     {
         CachedStats = null;
-        var stats = Stats.Read(this);
+        ApplyLimits(Stats.Read(this));
+        Outfit.Update(this, preserveNativeAppearance);
+    }
+    internal void ApplyLimits(Stats stats)
+    {
         LastMaxHP = stats.MaxHP;
         HP = Mathf.Clamp(HP, Down ? 0 : 1, stats.MaxHP);
         Energy = Mathf.Clamp(Energy, 0, stats.MaxEnergy);
@@ -135,7 +139,6 @@ public sealed class Companion
             Pack.maxBulk = stats.Capacity;
             Pack.UpdateEncumbered();
         }
-        Outfit.Update(this, preserveNativeAppearance);
     }
     internal void Remove(PackEntry entry)
     {
@@ -246,7 +249,7 @@ internal static class State
         foreach (var person in Save.People.Values)
             if (person.Actor) person.Actor.GetComponent<EquipmentKnowledge>()?.RestoreMapSprite();
     }
-    internal static void Reset() { ReleaseOutfits(); Epoch++; Save = new Campaign(); PartyUI.Release(); Combat.Reset(); }
+    internal static void Reset() { PartyTravel.Cancel(); ReleaseOutfits(); Epoch++; Save = new Campaign(); PartyUI.Release(); Combat.Reset(); }
     internal static void Restore(string json)
     {
         var data = JsonConvert.DeserializeObject<Campaign>(json);
@@ -255,6 +258,7 @@ internal static class State
         foreach (var pair in data.People)
             if (pair.Key.StartsWith("custom:", StringComparison.Ordinal)) StartingEquipment.RestoreLegacyLinen(pair.Value);
         ReleaseOutfits();
+        PartyTravel.Cancel();
         Save = data;
     }
     internal static bool Near(NeuralNPC npc, Transform target, float range)

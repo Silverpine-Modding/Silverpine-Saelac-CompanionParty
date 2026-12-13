@@ -1,4 +1,22 @@
-# Companion Party 0.2.10
+# Companion Party 0.2.14
+
+Companions recognize racial traits from any Modding Tools provider. On Modding Tools 1.15, signed NPC modifiers affect the wearer and each provider can supply dialogue text for the speaker and observers. Mods can grant traits to individual NPCs even when they use their own character format. Existing playerSILC selections continue to work.
+
+## Companion Party 0.2.13
+
+Fixed an overland travel error when a follower was mid-step as the player crossed a world-tile boundary. Companion Party now waits for the game's movement to finish and verifies the follower is registered on their departure tile before teleporting them. This also applies to custom NPCs.
+
+Queued footsteps now skip terrain handlers destroyed when the previous tile unloaded, so the game can finish the step and register the NPC normally.
+
+## Companion Party 0.2.12
+
+Click an item name in either pack during **Gift an item** or **Manage gear** to inspect that copy's description, stats, bulk, value, and artwork. Items with a model rotate in the preview. On narrow windows, **Back to packs** returns to the same place in the lists.
+
+## Companion Party 0.2.11
+
+The optional `CompanionBattleApi` lets a battle plugin take over a valid NPC or enemy attack before the world attack consumes resources. The integration exposes the recruit’s health, armor, equipped weapon, item consumption and weapon wear, and supplies a Battle orders button. Companion Party uses its existing combat routines when no provider registers.
+
+## Companion Party 0.2.10
 
 Residents outside the player's party follow Silverpine's normal clothing decisions in individual and group conversations. Their real equipment follows the result. Party members continue to use their equipped coverage across scenes, including when recruitment happens during a pending scene check.
 

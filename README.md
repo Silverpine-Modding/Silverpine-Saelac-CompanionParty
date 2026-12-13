@@ -1,4 +1,4 @@
-# Companion Party 0.2.10
+# Companion Party 0.2.14
 
 A BepInEx 5 plugin for Silverpine 1.7.3. It uses Silverpine Modding Tools 1.13.0 or later for per-save storage, conversation actions, and prompt integration. Custom Item Loader, Additional Equipment Slots, and Attribute Expansion are optional.
 
@@ -10,15 +10,19 @@ Install BepInEx 5 and Silverpine Modding Tools 1.13.0 or later. With Silverpine 
 
 ## Playing
 
+With Silverpine RPG Combat installed, **Orders → Battle orders** opens the recruit’s profession, formation, supply and command settings. Recruits use the same HP, equipment and personal packs on the side-view battlefield.
+
 Talk to a nearby NPC and open the conversation's pop-out action list, the one containing **Gift an item** and **Gift gold**. Choose **Travel with me** to recruit them. During play, click a follower’s name and health bar on the left to open their **Orders**. The **Party controls** button above the bars opens the full roster. You can also reach the roster through **Inventory → Mods → Party controls**.
 
 The party HUD sits beneath game menus. The debug menu takes priority over party controls wherever they overlap. Closing it lets you continue in the same party window.
+
+In **Gift an item** or **Manage gear**, click an item name in either pack to see its description, stats, bulk, value, and rotating model. Items with only an inventory icon show that icon. On narrow screens the details use the pack area. **Back to packs** or **Escape** returns you to the lists. Giving or lending takes a separate click.
 
 **Manage gear** opens two independently scrolling packs, with the follower’s belongings on the left and yours on the right. Racial traits still affect the wearer’s stats and stay out of both packs. Use **Equipment** to inspect their loadout and **Orders** to direct them. **Close** returns to the conversation. Exchanges and orders require proximity.
 
 **Guard me** lets a follower fight on their own. A nearby enemy that hits them takes priority over your target. Once that threat is gone, they can assist you or engage another nearby hostile. **Assist my target** focuses the follower on the enemy you most recently attacked, while that enemy is alive and within reach. Both orders use the game’s combat turns. **Return to your routine** dismisses the companion and keeps their personal belongings for your next meeting.
 
-When you cross into another overland world tile, awake, standing party members travelling with you arrive on nearby open tiles in the same crossing. If the entrance is crowded and offers no safe space, the remaining followers keep using their normal pathfinding.
+When you cross into another overland world tile, awake, standing party members travelling with you arrive on nearby open tiles. A follower already taking a step finishes it before crossing. If the entrance is crowded and offers no safe space, the remaining followers keep using their normal pathfinding.
 
 **Give** transfers ownership. **Lend** lets you reclaim the exact item later. Use **Equip** in the pack to preview the change and confirm it on the equipment page. Choosing gear manually enables **Keep my equipment choices**. Clear that option in Orders to allow automatic upgrades again. **Gift gold** credits the recipient’s own purse, including before recruitment. Dialogue gifts use the same purse. A merchant uses their till for ordinary trade. The player can reclaim a loan from the pack, and a gift of coins or personal property can be returned through an agreed dialogue gift.
 
@@ -69,6 +73,12 @@ Armor uses damage type and quality. The equipment page displays the wearer’s s
 
 Personal packs use the Modding Tools companion file alongside the ordinary game save. Keep the pair together when moving a save. Missing content retains its serialized item and assignment. Restoring the provider permits the item to load again with its saved durability. A vendor’s daily restock operates on their shop inventory.
 
+### Racial traits from other mods
+
+With Modding Tools 1.15 or newer, any registered racial trait can appear in NPC dialogue. Companion Party reads the wearer's linked playerSILC, live registered effects and mod-supplied `NpcRacialTraitSource` components. It applies each trait's declared `NpcModifiers` once alongside gear, including for a resident before recruitment. Registered traits stay out of both inventories. Speakers use the provider's trait description, and observers receive any separately authored visible detail in the existing dialogue request.
+
+Trait authors can use `RacialTraits.HasTrait<T>(wearer)` for custom mechanics and declare numeric effects in the same Modding Tools registration. Existing traits with player-specific callbacks get name and description recognition automatically. On Modding Tools 1.14, linked traits supply dialogue metadata. On 1.13, companions retain their built-in racial support.
+
 ## Skill API
 
 Version 0.2.6 adds `PartySkillApi.PlayerActivity`. Subscribe an `Action<Player, PartyActivity, IReadOnlyList<NeuralNPC>>` to observe a completed overworld crossing with at least one arriving recruit (`TravelledTogether`) or a recruited companion the player helped up (`HelpedUp`). A crossing emits a single event for the whole travelling group. Each event supplies a read-only snapshot of the participating NPCs.
@@ -112,6 +122,6 @@ Use a unique provider ID and register once when your skill data is ready. Call `
 
 ## Build and verification
 
-Clone the repository into `Plugin Development/CompanionParty` under your Silverpine installation. From the game directory, build with `dotnet build "Plugin Development/CompanionParty/CompanionParty.csproj" -c Release`. Install the resulting `CompanionParty.dll` in its own folder under `BepInEx/plugins`.
+Building 0.2.14 requires the Modding Tools 1.15.0 API. Clone the repository into `Plugin Development/CompanionParty` under your Silverpine installation. From the game directory, build with `dotnet build "Plugin Development/CompanionParty/CompanionParty.csproj" -c Release`. The build uses the installed framework by default. To use a separate reference DLL, pass `-p:ModdingToolsDll="<absolute path to ModdingTools.dll>"`. Install the resulting `CompanionParty.dll` in its own folder under `BepInEx/plugins`.
 
 Run `python "Plugin Development/CompanionParty/Tests/run_smoke.py"` for the Windows integration checks. The script starts disposable Unity players with selected plugin combinations. A rendered check opens the party HUD, the native conversation’s **Manage gear** action, and the inventory Mods entry, and checks that the visible controls receive pointer clicks. All checks run without opening a player save.

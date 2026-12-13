@@ -7,6 +7,8 @@ internal static class DialogueScene
     internal static string Append(NeuralNPC npc, string environment)
     {
         if (!npc) return environment;
+        string traits = NpcRacials.Describe(npc);
+        if (traits.Length > 0) environment += "\n" + traits;
         bool tracked = State.Find(npc, out var person);
         bool combatant = tracked && ExpeditionApi.Combatant(person);
         // Outside party combat, custom NPCs can take damage through native health.

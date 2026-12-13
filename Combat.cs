@@ -98,6 +98,21 @@ internal static class Combat
         var enemy = Target(p);
         p.EngagedEnemy = enemy;
         if (!enemy) return false;
+        if (CompanionBattleApi.Request != null)
+        {
+            var distance = Vector2.Distance(p.Actor.transform.position, enemy.transform.position);
+            bool inReach = distance < 1.6f || (distance < 6f && p.Items.Any(e =>
+                Supplies.Has<ItemComponent_RangedWeapon>(e.Item) && (!p.Pinned || e.Slot != 0)));
+            if (inReach)
+            {
+                if (CompanionBattleApi.Request(p.Actor, enemy, false)) return true;
+            }
+            else
+            {
+                SetGoal(p.Actor, enemy.transform.GetVector2IntPosition());
+                return false;
+            }
+        }
         p.CombatTurn = Turn;
         if (p.HP <= stats.MaxHP * .45f && Supplies.Heal(p, stats)) return true;
         var target = enemy.GetComponent<Damagable>();
@@ -132,7 +147,7 @@ internal static class Combat
         if (shoot) ammo.Item.GetItemComponent<ItemComponent_Charges>().TakeCharge();
         p.Energy = Math.Max(0, p.Energy - cost);
         p.Actor.GetComponent<EntityMover>().TurnTowards(to);
-        int amount = (int)Math.Min(int.MaxValue, critical ? damage * 2 : damage);
+        int amount = (int)Math.Max(0, Math.Min(int.MaxValue, critical ? damage * 2 : damage));
         target.TakeDamage(p.Actor.gameObject, new Damage(amount, DamageType.Normal), critical);
         if (tool != null) Wear(p, shoot ? bow : weapon, stats);
         return true;
@@ -228,6 +243,7 @@ internal static class Combat
         }
         else
         {
+            if (CompanionBattleApi.Request?.Invoke(p.Actor, enemy, true) == true) return true;
             path.ClearPathAndDeclareSuccess();
             enemy.GetComponent<EntityMover>().TurnTowards(p.Actor.transform.GetVector2IntPosition());
             attack.PutOnCooldown();

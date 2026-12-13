@@ -19,7 +19,7 @@ namespace CompanionParty;
 public sealed class Plugin : BaseUnityPlugin
 {
     internal const string Id = "silverpine.companionparty";
-    internal const string Version = "0.2.10";
+    internal const string Version = "0.2.14";
     internal static ManualLogSource Log;
     internal static ConfigEntry<int> Budget, RefreshDays;
     internal static ConfigEntry<bool> EquipmentInDialogue;

@@ -69,8 +69,17 @@ internal sealed class EquipmentKnowledge : MonoBehaviour, INPCVisibleObjectAddit
     private void OnDisable() { StopAllCoroutines(); refreshPending = false; }
 
     // Silverpine requests additions only for other characters visible to the speaker.
-    public string NPCVisibleObjectAddition => Plugin.EquipmentInDialogue.Value &&
-        State.Find(GetComponent<NeuralNPC>(), out var wearer) ? Describe(wearer) : "";
+    public string NPCVisibleObjectAddition
+    {
+        get
+        {
+            var npc = GetComponent<NeuralNPC>();
+            string traits = NpcRacials.VisibleDescription(npc);
+            if (!Plugin.EquipmentInDialogue.Value || !State.Find(npc, out var wearer)) return traits;
+            string equipment = Describe(wearer);
+            return equipment.Length == 0 || traits.Length == 0 ? equipment + traits : equipment + " " + traits;
+        }
+    }
 
     internal static string Describe(Companion wearer)
     {
