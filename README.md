@@ -1,4 +1,4 @@
-# Companion Party 0.2.14
+# Companion Party 0.2.18
 
 A BepInEx 5 plugin for Silverpine 1.7.3. It uses Silverpine Modding Tools 1.13.0 or later for per-save storage, conversation actions, and prompt integration. Custom Item Loader, Additional Equipment Slots, and Attribute Expansion are optional.
 
@@ -16,15 +16,17 @@ Talk to a nearby NPC and open the conversation's pop-out action list, the one co
 
 The party HUD sits beneath game menus. The debug menu takes priority over party controls wherever they overlap. Closing it lets you continue in the same party window.
 
-In **Gift an item** or **Manage gear**, click an item name in either pack to see its description, stats, bulk, value, and rotating model. Items with only an inventory icon show that icon. On narrow screens the details use the pack area. **Back to packs** or **Escape** returns you to the lists. Giving or lending takes a separate click.
+In **Gift an item** or **Manage gear**, select a row in either pack to see the item's description, stats, bulk, value, and rotating model. Items with only an inventory icon show that icon. The selected row turns red. Worn items appear in yellow and borrowed items have a loan label. On narrow screens the details use the pack area. **Back to packs** or **Escape** returns you to the lists.
 
-**Manage gear** opens two independently scrolling packs, with the follower’s belongings on the left and yours on the right. Racial traits still affect the wearer’s stats and stay out of both packs. Use **Equipment** to inspect their loadout and **Orders** to direct them. **Close** returns to the conversation. Exchanges and orders require proximity.
+**Manage gear** opens two independently scrolling packs, with the follower’s belongings on the left and yours on the right. Each side shows its own gold and bulk meter. Select an item to see the available actions beneath its description. Each copy has its own row so you can choose which one to give or lend. **Gift an item** only allows gifts.
+
+**Equipment** shows the follower’s slots and attributes. Select a worn item to inspect it in the pack. **Equip** previews the current and proposed values side by side, with changes in yellow. Confirm the choice or cancel to leave the outfit alone. Racial traits still affect stats and stay out of both packs. Use **Orders** to direct the follower. **Close** returns to the conversation. Exchanges and orders require proximity.
 
 **Guard me** lets a follower fight on their own. A nearby enemy that hits them takes priority over your target. Once that threat is gone, they can assist you or engage another nearby hostile. **Assist my target** focuses the follower on the enemy you most recently attacked, while that enemy is alive and within reach. Both orders use the game’s combat turns. **Return to your routine** dismisses the companion and keeps their personal belongings for your next meeting.
 
 When you cross into another overland world tile, awake, standing party members travelling with you arrive on nearby open tiles. A follower already taking a step finishes it before crossing. If the entrance is crowded and offers no safe space, the remaining followers keep using their normal pathfinding.
 
-**Give** transfers ownership. **Lend** lets you reclaim the exact item later. Use **Equip** in the pack to preview the change and confirm it on the equipment page. Choosing gear manually enables **Keep my equipment choices**. Clear that option in Orders to allow automatic upgrades again. **Gift gold** credits the recipient’s own purse, including before recruitment. Dialogue gifts use the same purse. A merchant uses their till for ordinary trade. The player can reclaim a loan from the pack, and a gift of coins or personal property can be returned through an agreed dialogue gift.
+**Give** transfers ownership. **Lend** lets you reclaim the exact item later. Choosing gear manually enables **Keep my equipment choices**. Clear that option in Orders to allow automatic upgrades again. **Gift gold** credits the recipient’s own purse, including before recruitment. Dialogue gifts use the same purse. A merchant uses their till for ordinary trade. The player can reclaim a loan from the pack, and a gift of coins or personal property can be returned through an agreed dialogue gift.
 
 An essential companion goes down at zero HP. Enemies drop them as a target. **Help up** costs a player turn. A downed character also recovers to half health after at least twelve world turns once nearby threats have cleared. Recruiting and combat use ordinary NPC objects and the game’s turn system. Followers use carried healing potions, snacks and fueled lanterns. At low fuel they consume a bottle of oil if they have one.
 
@@ -79,6 +81,14 @@ With Modding Tools 1.15 or newer, any registered racial trait can appear in NPC 
 
 Trait authors can use `RacialTraits.HasTrait<T>(wearer)` for custom mechanics and declare numeric effects in the same Modding Tools registration. Existing traits with player-specific callbacks get name and description recognition automatically. On Modding Tools 1.14, linked traits supply dialogue metadata. On 1.13, companions retain their built-in racial support.
 
+### Group dialogue
+
+For a conversation with two or more NPCs, each speaker gets a short appearance section about the other participants they can see, including the player. Each entry names the wearer and describes their current outfit, visible physical features such as wings or a glow, and any observer description supplied by a racial-trait mod. The speaker is prompted to draw on a detail when it fits the exchange. Clothing changes, changes of speaker, and people leaving the conversation take effect on the next prompt.
+
+The **NPC equipment in dialogue** setting controls NPC garments in this section. Observers see exposed layers and their visible details. Private trait descriptions, personal belongings and wishes are available to their owner. Group appearance uses the existing dialogue request.
+
+When another visible NPC has Allure, the prompt uses Silverpine's usual wording. For example, “For some reason, Rosalyn finds Hayden irresistible.” The dialogue model chooses how Rosalyn reacts. This also works with Pheromones and other registered traits derived from the game's Irresistible effect. The prompt rechecks the wearer each turn.
+
 ## Skill API
 
 Version 0.2.6 adds `PartySkillApi.PlayerActivity`. Subscribe an `Action<Player, PartyActivity, IReadOnlyList<NeuralNPC>>` to observe a completed overworld crossing with at least one arriving recruit (`TravelledTogether`) or a recruited companion the player helped up (`HelpedUp`). A crossing emits a single event for the whole travelling group. Each event supplies a read-only snapshot of the participating NPCs.
@@ -122,6 +132,8 @@ Use a unique provider ID and register once when your skill data is ready. Call `
 
 ## Build and verification
 
-Building 0.2.14 requires the Modding Tools 1.15.0 API. Clone the repository into `Plugin Development/CompanionParty` under your Silverpine installation. From the game directory, build with `dotnet build "Plugin Development/CompanionParty/CompanionParty.csproj" -c Release`. The build uses the installed framework by default. To use a separate reference DLL, pass `-p:ModdingToolsDll="<absolute path to ModdingTools.dll>"`. Install the resulting `CompanionParty.dll` in its own folder under `BepInEx/plugins`.
+Building Companion Party requires the Modding Tools 1.15.0 API. Clone the repository into `Plugin Development/CompanionParty` under your Silverpine installation. From the game directory, build with `dotnet build "Plugin Development/CompanionParty/CompanionParty.csproj" -c Release`. The build uses the installed framework by default. To use a separate reference DLL, pass `-p:ModdingToolsDll="<absolute path to ModdingTools.dll>"`. Install the resulting `CompanionParty.dll` in its own folder under `BepInEx/plugins`.
 
 Run `python "Plugin Development/CompanionParty/Tests/run_smoke.py"` for the Windows integration checks. The script starts disposable Unity players with selected plugin combinations. A rendered check opens the party HUD, the native conversation’s **Manage gear** action, and the inventory Mods entry, and checks that the visible controls receive pointer clicks. All checks run without opening a player save.
+
+For a visual check, set `PARTY_VIEW=1` and run the script with the `rendered-native` or `rendered-party` argument. The test player writes UI screenshots to the game’s `artifacts` directory. Set `PARTY_WIDTH` and `PARTY_HEIGHT` to check a different resolution. The default is 1280 × 720.

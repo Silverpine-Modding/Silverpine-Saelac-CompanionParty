@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <Version>0.2.14</Version>
+    <Version>0.2.18</Version>
     <Managed>../../Silverpine_Data/Managed</Managed>
     <Plugins>../../BepInEx/plugins</Plugins>
     <ModdingToolsDll Condition="'$(ModdingToolsDll)' == ''">$(Plugins)/ModdingTools/ModdingTools.dll</ModdingToolsDll>

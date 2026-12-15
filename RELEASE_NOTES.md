@@ -1,4 +1,24 @@
-# Companion Party 0.2.14
+# Companion Party 0.2.18
+
+Party controls use Silverpine’s inventory frames, font, buttons, and item formatting. Both packs have scrollbars, gold counters, and bulk meters. Select a row to inspect the item and choose an action. The Equipment page compares current and proposed attributes before you confirm.
+
+An old transfer button can no longer give away an item that moved to a different inventory. Lending a spare leaves its identical equipped counterpart in place. Open packs refresh after external inventory changes.
+
+Unchanged health bars skip display updates. The party window checks capacity for the selected item, and shoppers check nearby merchants and stock with fewer repeated calculations.
+
+## Companion Party 0.2.17
+
+NPC Allure now adds the same single sentence Silverpine uses for player Allure. The speaker's reaction is left to the dialogue model.
+
+## Companion Party 0.2.16
+
+In group dialogue, a speaker can react directly to another NPC who has Allure or Pheromones. The prompt identifies the source of the attraction by name and updates when speakers change or the effect expires.
+
+## Companion Party 0.2.15
+
+Group dialogue now gives the speaker a named appearance section for the participants in sight. It highlights current clothing, visible native traits, and observer details authored by trait mods. Each reply can draw on the details naturally as speakers or outfits change. The section respects the NPC equipment toggle and keeps personal packs and private trait details with the wearer.
+
+## Companion Party 0.2.14
 
 Companions recognize racial traits from any Modding Tools provider. On Modding Tools 1.15, signed NPC modifiers affect the wearer and each provider can supply dialogue text for the speaker and observers. Mods can grant traits to individual NPCs even when they use their own character format. Existing playerSILC selections continue to work.
 

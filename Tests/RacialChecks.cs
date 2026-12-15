@@ -41,7 +41,8 @@ public sealed partial class Checks
             NpcModifiers = new NpcRacialModifiers { MaxHealth = 7, CarryCapacity = -3, AttackDamage = -2, FireArmor = 2, LargeClaws = true }
         };
         using var first = RacialTraits.Register<FixtureScales>(owner, definition);
-        using var other = RacialTraits.Register<OtherScales>("other.pack", new RacialTraitDefinition { Id = "other.pack.scales" });
+        using var other = RacialTraits.Register<OtherScales>("other.pack", new RacialTraitDefinition
+            { Id = "other.pack.scales", NpcDescription = "A private sense of direction." });
         var pc = CustomContentDefinition_PlayerCharacter.loaded["PartyTestPC"];
         var original = pc.racials;
         int items = person.Items.Count;
@@ -57,7 +58,7 @@ public sealed partial class Checks
                 "Trait queries use the exact owner-qualified ID and the actual wearer");
             var stats = Stats.Read(person);
             Check(stats.MaxHP == 92 && person.Pack.maxBulk == 37 && stats.Armor[2] == 2 && stats.Claws &&
-                stats.NightSight && Stats.Describe(stats).Contains("Attack damage -2") &&
+                stats.NightSight && stats.Attributes().Contains(("Attack damage", "-2")) &&
                 person.Items.Count == items && RacialTraits.GetForNpc(actor).Count() == 1,
                 "Selected and applied copies count once alongside vanilla racials without pack entries or player callbacks");
             string scene = SceneText(actor);
@@ -74,6 +75,50 @@ public sealed partial class Checks
             Check(RacialTraits.GetForNpc(resident).Count() == 2 && RacialTraits.HasTrait<OtherScales>(resident.gameObject) &&
                 SceneText(resident).Contains("Hayden has silver scales.") && !State.Find(resident, out _),
                 "Two independent mods can supply distinct same-name traits to a resident without playerSILC or recruitment");
+            var group = NeuralNPC.multiDialogParticipants;
+            var position = resident.transform.position;
+            var playerName = player.playerName;
+            var playerGear = player.equippedItems;
+            var playerEffects = player.gameObject.GetComponent<StatusEffectsTarget>() ?? player.gameObject.AddComponent<StatusEffectsTarget>();
+            var playerScales = new FixtureScales();
+            try
+            {
+                player.playerName = "River";
+                var coat = Garment("Ochre coat", EquipmentSlotType.Chest);
+                coat.AddItemComponent(new ItemComponent_SpecialVisibleClothing("A brass clasp fastens %NAME%'s collar"));
+                player.equippedItems = new Dictionary<EquipmentSlotType, Item>
+                    { [EquipmentSlotType.Chest] = coat };
+                playerEffects.statusEffects.Add(playerScales);
+                NeuralNPC.multiDialogParticipants = new List<NeuralNPC> { actor, resident, null, resident };
+                resident.transform.position = actor.transform.position + Vector3.right * 3;
+                pc.racials = new List<string>(original) { "Wings", "Racial_LargeClaws" };
+                string observed = SceneText(actor);
+                Check(observed.Contains("Hayden's scales glisten.") && !observed.Contains("private sense of direction") &&
+                    observed.IndexOf("- Hayden", StringComparison.Ordinal) == observed.LastIndexOf("- Hayden", StringComparison.Ordinal),
+                    "A visible group participant outside the scenery scan has one named row and only public traits");
+                string playerRow = observed.Split('\n').Single(line => line.StartsWith("- River (player)", StringComparison.Ordinal));
+                Check(playerRow.Contains("River wears Ochre coat.") && playerRow.Contains("A brass clasp fastens River's collar.") &&
+                    playerRow.Contains("River's scales glisten."),
+                    "The group cue attributes the player's actual garment and observable trait to the player");
+                string reverse = SceneText(resident);
+                Check(reverse.Contains("private sense of direction"), "Changing speakers gives the new wearer their own private trait knowledge");
+                string peerRow = reverse.Split('\n').Single(line => line.StartsWith("- " + person.Name, StringComparison.Ordinal));
+                Check(peerRow.Contains("thick skin") && peerRow.Contains("large wings") && peerRow.Contains("large claws") &&
+                    !reverse.Contains("Hollow Bones"), "The new speaker sees the other participant's physical traits");
+                resident.transform.position = actor.transform.position + Vector3.right * 10;
+                Check(!SceneText(actor).Contains("Hayden's scales glisten."), "A group member out of sight supplies no visual traits");
+                NeuralNPC.multiDialogParticipants.Remove(actor);
+                Check(!SceneText(actor).Contains("can see in this conversation"), "An unrelated speaker does not inherit the active group's cue");
+            }
+            finally
+            {
+                NeuralNPC.multiDialogParticipants = group;
+                resident.transform.position = position;
+                pc.racials = original;
+                player.playerName = playerName;
+                player.equippedItems = playerGear;
+                playerEffects.statusEffects.Remove(playerScales);
+            }
             secondSource.enabled = false;
             Check(!RacialTraits.HasTrait<OtherScales>(resident.gameObject) && RacialTraits.HasTrait<FixtureScales>(resident.gameObject),
                 "Disabling one character source preserves traits supplied by other mods");
@@ -102,6 +147,31 @@ public sealed partial class Checks
         string prefix = "modtools.racial:salt.silverpine.racialtraits.";
         ids.Add(prefix + "pheromones");
         Check(NpcRacials.VisibleDescription(actor).Contains(actor.GetFinalName() + "'s scent"), "Pheromones describes the wearer to observers");
+        var observer = Inactive("scent-observer").AddComponent<NeuralNPC>();
+        observer.npcName = NPCName.Hayden;
+        observer.transform.position = actor.transform.position;
+        var group = NeuralNPC.multiDialogParticipants;
+        var effects = actor.GetComponent<StatusEffectsTarget>();
+        var temporary = new StatusEffect_Irresistible();
+        string pull = $"For some reason, Hayden finds {actor.GetFinalName()} irresistible.";
+        try
+        {
+            NeuralNPC.multiDialogParticipants = new List<NeuralNPC> { observer, actor };
+            Check(!effects.HasStatusEffectOfType<StatusEffect_Irresistible>() && SceneText(observer).Contains(pull),
+                "A playerSILC Pheromones trait draws another speaker to its wearer without a live potion status");
+            effects.AddStatusEffect(temporary, 1, quiet: true);
+            string overlap = SceneText(observer);
+            Check(overlap.IndexOf(pull, StringComparison.Ordinal) == overlap.LastIndexOf(pull, StringComparison.Ordinal) && overlap.Contains(pull),
+                "Overlapping potion and racial Allure produce one named attraction");
+            effects.ReduceRemainingTurns(temporary, 1);
+            Check(SceneText(observer).Contains(pull), "Pheromones still attracts the speaker after a temporary effect wears off");
+            observer.transform.position += Vector3.right * 10;
+            Check(!SceneText(observer).Contains(pull), "An out-of-sight wearer supplies no group reaction");
+            observer.transform.position = actor.transform.position;
+            NeuralNPC.multiDialogParticipants.Remove(actor);
+            Check(!SceneText(observer).Contains(pull), "A wearer who leaves the group supplies no group reaction");
+        }
+        finally { NeuralNPC.multiDialogParticipants = group; effects.RemoveStatusEffect(temporary); }
         var mover = actor.GetComponent<EntityMover>() ?? actor.gameObject.AddComponent<EntityMover>();
         var route = actor.GetComponent<PathfindingEntity>() ?? actor.gameObject.AddComponent<PathfindingEntity>();
         Traverse.Create(route).Field("entityMover").SetValue(mover);

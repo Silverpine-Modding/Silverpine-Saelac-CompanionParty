@@ -19,7 +19,7 @@ namespace CompanionParty;
 public sealed class Plugin : BaseUnityPlugin
 {
     internal const string Id = "silverpine.companionparty";
-    internal const string Version = "0.2.14";
+    internal const string Version = "0.2.18";
     internal static ManualLogSource Log;
     internal static ConfigEntry<int> Budget, RefreshDays;
     internal static ConfigEntry<bool> EquipmentInDialogue;
@@ -134,7 +134,7 @@ internal sealed class PartyRuntime : MonoBehaviour
                 if (npc && npc.isActiveAndEnabled && State.Find(npc, out var p) && p.Recruited && p.Actor.GetComponent<NPCRoutineExecutor>()?.currentRoutine != null)
                     PartyApi.EnsureRoutine(p);
         }
-        if (Time.unscaledTime >= nextWishCheck && !subscribed.turnBeingProcessed && !subscribed.processTurnRequested)
+        if (Time.unscaledTime >= nextWishCheck && subscribed && !subscribed.turnBeingProcessed && !subscribed.processTurnRequested)
         {
             nextWishCheck = Time.unscaledTime + 10;
             Wishes.Schedule();
@@ -155,8 +155,9 @@ internal sealed class PartyRuntime : MonoBehaviour
         }
         foreach (var npc in npcs)
         {
-            if (State.Find(npc, out var p)) Supplies.Tick(p);
-            if (!ExpeditionApi.Assigned(npc)) Market.Visit(npc, vendors, providers);
+            if (!State.Find(npc, out var p)) continue;
+            Supplies.Tick(p);
+            if (!ExpeditionApi.Assigned(npc)) Market.Visit(p, vendors, providers);
         }
     }
     private void OnDestroy()

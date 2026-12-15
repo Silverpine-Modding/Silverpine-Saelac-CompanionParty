@@ -113,24 +113,37 @@ internal static class GearMods
         return findAppearance.Invoke(null, args) is true ? args[1] : null;
     }
 
-    internal static BodyCoverage NativeCoverage(PackEntry entry)
+    internal static BodyCoverage NativeCoverage(PackEntry entry) =>
+        OuterCoverage((EquipmentSlotType)entry.Slot, entry.Item) | UnderLayerArea((EquipmentSlotType)entry.Slot);
+
+    private static BodyCoverage OuterCoverage(EquipmentSlotType slot, Item item)
     {
-        var slot = (EquipmentSlotType)entry.Slot;
-        var covered = entry.Item?.GetItemComponent<ItemComponent_Accessory>()?.coveredSlots;
+        var covered = item?.GetItemComponent<ItemComponent_Accessory>()?.coveredSlots;
         BodyCoverage result = BodyCoverage.None;
         if (slot == EquipmentSlotType.Chest || covered?.Contains(EquipmentSlotType.Chest) == true) result |= BodyCoverage.Chest;
         if (slot == EquipmentSlotType.Legs || covered?.Contains(EquipmentSlotType.Legs) == true) result |= BodyCoverage.Waist;
-        if (entry.Slot > (int)EquipmentSlotType.Neck && findSlot != null)
-        {
-            object[] args = { entry.Slot, null };
-            if (findSlot.Invoke(null, args) is true)
-                switch (slotId?.GetValue(args[1]) as string)
-                {
-                    case "silverpine.equipslots.under-top": result |= BodyCoverage.Chest; break;
-                    case "silverpine.equipslots.under-waist": result |= BodyCoverage.Waist; break;
-                }
-        }
         return result;
+    }
+
+    private static BodyCoverage UnderLayerArea(EquipmentSlotType slot)
+    {
+        if ((int)slot <= (int)EquipmentSlotType.Neck || findSlot == null) return BodyCoverage.None;
+        object[] args = { (int)slot, null };
+        if (findSlot.Invoke(null, args) is not true) return BodyCoverage.None;
+        return (slotId?.GetValue(args[1]) as string) switch
+        {
+            "silverpine.equipslots.under-top" => BodyCoverage.Chest,
+            "silverpine.equipslots.under-waist" => BodyCoverage.Waist,
+            _ => BodyCoverage.None
+        };
+    }
+
+    internal static bool IsLayerVisible(EquipmentSlotType slot, IEnumerable<KeyValuePair<EquipmentSlotType, Item>> worn)
+    {
+        var area = UnderLayerArea(slot);
+        if (area == BodyCoverage.None) return true;
+        return !worn.Any(pair => pair.Value != null && UnderLayerArea(pair.Key) == BodyCoverage.None &&
+            (Coverage(pair.Value, OuterCoverage(pair.Key, pair.Value)) & area) != 0);
     }
 
     internal static BodyCoverage Coverage(Item item, BodyCoverage native)
@@ -141,19 +154,19 @@ internal static class GearMods
             (Fields.Read<bool>(settings, "FullyCoversWaist") ? BodyCoverage.Waist : BodyCoverage.None);
     }
 
-    internal static string VisibleDetail(Companion wearer, PackEntry entry)
+    internal static string VisibleDetail(Item item, EquipmentSlotType equippedSlot, Func<EquipmentSlotType, Item> worn)
     {
-        object own = Appearance(entry.Item);
+        object own = Appearance(item);
         if (own == null || Fields.Read<bool>(own, "FullyCoversChest") || Fields.Read<bool>(own, "FullyCoversWaist")) return null;
         // Revealing shows an under-layer's authored detail only through a configured outer garment.
-        object[] slot = { (EquipmentSlotType)entry.Slot };
+        object[] slot = { equippedSlot };
         if (isUnderTop?.Invoke(null, slot) is true && !OuterShows(EquipmentSlotType.Chest, "FullyCoversChest")) return null;
         if (isUnderWaist?.Invoke(null, slot) is true && !OuterShows(EquipmentSlotType.Legs, "FullyCoversWaist")) return null;
         return Fields.Read<string>(own, "Description");
 
         bool OuterShows(EquipmentSlotType outerSlot, string covers)
         {
-            var outer = Appearance(wearer.Wears(outerSlot)?.Item);
+            var outer = Appearance(worn(outerSlot));
             return outer != null && !Fields.Read<bool>(outer, covers, true);
         }
     }
@@ -267,9 +280,23 @@ internal sealed class Stats
         Regen += GearMods.Extra(item, "healthRegenerationPerTurn");
         Speed += GearMods.Extra(item, "speedBonus");
     }
-    internal static string Describe(Stats s) =>
-        $"Max HP {s.MaxHP}   Energy {s.MaxEnergy}   Carry {s.Capacity}\nArmor   Normal {s.Armor[0]}   Fire {s.Armor[2]}   Frost {s.Armor[3]}\n" +
-        (s.AttackDamage != 0 ? $"Attack damage {s.AttackDamage:+0;-0;0}\n" : "") +
-        $"Crit bonus {s.Crit:P0}   Parry {s.Parry:P0}   Reflect {s.Reflect:P0}   Potion potency {s.Potency:P0}\n" +
-        $"Regen {s.Regen:0.##}/turn   Extra step {s.Speed:P0}   Preserve gear {s.Preserve:P0}   Sales {s.Sell:+0%;-0%;0%}   Rapport {s.Social:P0}";
+    internal IEnumerable<(string Label, string Value)> Attributes()
+    {
+        yield return ("Max HP", MaxHP.ToString());
+        yield return ("Max energy", MaxEnergy.ToString());
+        yield return ("Carry capacity", Capacity.ToString());
+        yield return ("Armor", Armor[0].ToString());
+        yield return ("Fire armor", Armor[2].ToString());
+        yield return ("Frost armor", Armor[3].ToString());
+        yield return ("Attack damage", AttackDamage.ToString("+0;-0;0"));
+        yield return ("Critical chance bonus", Crit.ToString("P0"));
+        yield return ("Parry", Parry.ToString("P0"));
+        yield return ("Reflect", Reflect.ToString("P0"));
+        yield return ("Potion potency", Potency.ToString("P0"));
+        yield return ("HP per turn", Regen.ToString("0.##"));
+        yield return ("Extra step", Speed.ToString("P0"));
+        yield return ("Preserve gear", Preserve.ToString("P0"));
+        yield return ("Sales", Sell.ToString("+0%;-0%;0%"));
+        yield return ("Rapport", Social.ToString("P0"));
+    }
 }

@@ -20,6 +20,7 @@ internal sealed class PackItemPreview : MonoBehaviour
     private LayoutElement space;
     private GameObject stage, model;
     private Camera camera;
+    private RawImage modelView;
     private RenderTexture texture;
     private GltfImport import;
     private float lastRender;
@@ -49,23 +50,36 @@ internal sealed class PackItemPreview : MonoBehaviour
         }
     }
 
-    private void ShowIcon(Item item)
+    internal static Sprite Icon(Item item)
     {
         try
         {
-            // Request an existing icon directly. The native best-angle generator can take
-            // over the inventory camera when a preview sprite has not yet been cached.
-            Sprite sprite;
-            if (item.TryGetItemComponent<ISpriteProvider>(out var provider)) sprite = provider.Sprite;
-            else if (string.IsNullOrWhiteSpace(item.spriteName)) return;
-            else if (item.spriteName.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) sprite = item.Sprite;
-            else sprite = Resources.Load<Sprite>("Sprites/Item/" + item.spriteName);
-            if (!sprite) return;
+            if (item.TryGetItemComponent<ISpriteProvider>(out var provider)) return provider.Sprite;
+            if (string.IsNullOrWhiteSpace(item.spriteName)) return null;
+            if (item.spriteName.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)) return item.Sprite;
+            // An uncached Item.Sprite can reconfigure the game's spinning camera
+            // and render eight angles for one row. Only borrow finished previews.
+            var spinner = SpinningItemManager.Instance;
+            if (spinner && ResourceName != null)
+            {
+                var cache = Fields.Read<Dictionary<string, Sprite>>(spinner, "bestSpriteCache");
+                if (cache?.Count > 0 && ResourceName.Invoke(spinner, new object[] { item }) is string key &&
+                    cache.TryGetValue(key, out var sprite) && sprite) return sprite;
+            }
+            return Resources.Load<Sprite>("Sprites/Item/" + item.spriteName);
+        }
+        catch (Exception ex) { Plugin.Log.LogDebug($"Item icon for {item.name}: {ex.GetBaseException().Message}"); return null; }
+    }
+
+    private void ShowIcon(Item item)
+    {
+        var sprite = Icon(item);
+        if (sprite)
+        {
             var image = picture.gameObject.AddComponent<Image>();
             image.sprite = sprite; image.preserveAspect = true; image.raycastTarget = false;
             space.preferredHeight = 128;
         }
-        catch (Exception ex) { Plugin.Log.LogDebug($"Item icon for {item.name}: {ex.GetBaseException().Message}"); }
     }
 
     private bool ShowNativeModel(Item item, Item source)
@@ -170,15 +184,15 @@ internal sealed class PackItemPreview : MonoBehaviour
         if (icon) icon.enabled = false;
         var view = PartyLayout.Rect("Item model", picture);
         PartyLayout.Stretch(view);
-        var image = view.gameObject.AddComponent<RawImage>();
-        image.texture = texture; image.raycastTarget = false;
+        modelView = view.gameObject.AddComponent<RawImage>();
+        modelView.texture = texture; modelView.raycastTarget = false;
         space.preferredHeight = 128;
     }
 
     private void LateUpdate()
     {
         float elapsed = Time.unscaledTime - lastRender;
-        if (!texture || elapsed < .05f) return;
+        if (!texture || elapsed < .05f || !modelView || modelView.canvasRenderer.cull) return;
         model.transform.Rotate(Vector3.up, 40f * elapsed, Space.World);
         lastRender = Time.unscaledTime;
         camera.Render();

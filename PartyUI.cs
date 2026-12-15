@@ -10,11 +10,12 @@ using static CompanionParty.PartyLayout;
 
 namespace CompanionParty;
 
-internal static class PartyUI
+internal static partial class PartyUI
 {
     private enum Page { Roster, Inventory, Equipment, Orders }
     private static RectTransform gameplayCanvas, root, hud, overlay, panel, body;
     private static Vector2 hostSize;
+    private static float panelWidth;
     private static DialogBox sourceDialog;
     private static int lastCoveredFrame = -2;
     private static GameObject previousSelection;
@@ -23,7 +24,7 @@ internal static class PartyUI
     private static Page page;
     private static bool giftOnly, nearLast, downLast;
     private static string message;
-    private static TextMeshProUGUI summary;
+    private static TextMeshProUGUI summary, followerGold, playerGold;
     private static ScrollRect followerList, playerList;
     private static RectTransform packs, details;
     private static Item inspected;
@@ -32,6 +33,10 @@ internal static class PartyUI
     private static Vector2 packOffsets;
     private static ModToolSession session;
     private static readonly List<HudRow> rows = new();
+    private static readonly List<Companion> roster = new();
+    private static Inventory watchedPlayer, watchedFollower;
+    private static bool packsDirty;
+    private static int shownHP, shownMax, shownGold, shownWallet;
     internal static bool Opened => overlay;
     internal static bool Covers(DialogBox dialog) => Opened && sourceDialog == dialog;
     private static bool Visible(Behaviour menu) => menu && menu.isActiveAndEnabled;
@@ -55,7 +60,8 @@ internal static class PartyUI
     {
         internal Companion Person;
         internal TextMeshProUGUI Label;
-        internal RectTransform Health;
+        internal int HP, Max;
+        internal string Name, Status;
         internal Image Fill;
     }
 
@@ -111,31 +117,43 @@ internal static class PartyUI
     internal static void Refresh()
     {
         FitToHost();
+        if (Opened && panel && panelWidth != root.rect.width) FitPanel();
         if (Opened && selected != null)
         {
-            bool near = Near();
-            if (near != nearLast || selected.Down != downLast) Rebuild();
-            if (summary) summary.text = Summary();
-            if (details)
+            if (Near() != nearLast || selected.Down != downLast || packsDirty ||
+                watchedPlayer != Player.Instance.worldInventory.inventory || watchedFollower != selected.Pack ||
+                (details && !StillInPack())) Rebuild();
+            if (followerGold && shownGold != selected.Gold) followerGold.text = Gold(selected.Gold);
+            if (playerGold && shownWallet != watchedPlayer.gold)
             {
-                if (StillInPack()) FitInspector(); else Rebuild();
+                shownWallet = watchedPlayer.gold;
+                playerGold.text = (page == Page.Orders ? "  Your gold    " : "") + Gold(shownWallet);
             }
+            UpdateSummary();
+            if (details) FitInspector();
         }
         bool show = !Opened && !PauseMenuManager.Instance.open && !DialogBox.Instance.isOpen;
-        if (!show) { if (hud) hud.gameObject.SetActive(false); return; }
-        var roster = State.Save.People.Values.Where(p => p.Recruited).ToList();
-        if (roster.Count == 0) { if (hud) hud.gameObject.SetActive(false); return; }
+        if (!show) { if (hud && hud.gameObject.activeSelf) hud.gameObject.SetActive(false); return; }
+        roster.Clear();
+        foreach (var p in State.Save.People.Values)
+            if (p.Recruited) roster.Add(p);
+        if (roster.Count == 0) { if (hud && hud.gameObject.activeSelf) hud.gameObject.SetActive(false); return; }
         EnsureCanvas();
-        if (!hud || !rows.Select(r => r.Person).SequenceEqual(roster)) BuildHud(roster);
-        hud.gameObject.SetActive(true);
+        bool changed = !hud || rows.Count != roster.Count;
+        for (int i = 0; !changed && i < rows.Count; i++) changed = rows[i].Person != roster[i];
+        if (changed) BuildHud(roster);
+        if (!hud.gameObject.activeSelf) hud.gameObject.SetActive(true);
         foreach (var row in rows)
         {
             var p = row.Person;
-            int max = p.Actor ? Stats.Read(p).MaxHP : Math.Max(1, p.LastMaxHP);
-            row.Label.text = $"{p.Name}   {p.HP}/{max}" + (p.Down ? "   Downed" : !p.Actor ? "   Away" : "");
+            int max = Math.Max(1, p.LastMaxHP);
+            string status = p.Down ? "   Downed" : !p.Actor ? "   Away" : "";
+            if (row.HP == p.HP && row.Max == max && row.Status == status && row.Name == p.Name) continue;
+            row.HP = p.HP; row.Max = max; row.Status = status; row.Name = p.Name;
+            row.Label.text = $"{p.Name}   {p.HP}/{max}" + status;
             float fraction = Mathf.Clamp01((float)p.HP / max);
-            row.Health.anchorMax = new Vector2(fraction, 1);
-            row.Fill.color = fraction < .33f ? new Color(.89f, .47f, .28f) : new Color(.42f, .76f, .51f);
+            row.Fill.rectTransform.anchorMax = new Vector2(fraction, 1);
+            row.Fill.color = fraction < .33f ? new Color(1, .29f, .22f) : new Color(.45f, .95f, .52f);
         }
     }
 
@@ -145,8 +163,8 @@ internal static class PartyUI
         rows.Clear(); hud = Rect("Party HUD", root);
         hud.anchorMin = hud.anchorMax = new Vector2(0, .73f); hud.pivot = new Vector2(0, 1);
         hud.anchoredPosition = new Vector2(12, 0);
-        hud.sizeDelta = new Vector2(248, Math.Min(435, 47 + roster.Count * 49));
-        Background(hud, Surface);
+        hud.sizeDelta = new Vector2(248, Math.Min(465, 42 + roster.Count * 54));
+        UseInventoryStyle(); Frame(hud, true);
         var title = Button(hud, "Party controls", () => OpenRoster());
         var header = (RectTransform)title.transform; header.anchorMin = new Vector2(0, 1); header.anchorMax = Vector2.one;
         header.pivot = new Vector2(.5f, 1); header.anchoredPosition = new Vector2(0, -4); header.sizeDelta = new Vector2(-8, 32);
@@ -154,15 +172,13 @@ internal static class PartyUI
         var content = Scroll(viewport);
         foreach (var p in roster)
         {
-            var r = Rect(p.Name, content); Size(r, 44);
-            var b = r.gameObject.AddComponent<Button>(); b.targetGraphic = Background(r, Control);
+            var r = Rect(p.Name, content); Size(r, 50);
+            var b = r.gameObject.AddComponent<Button>(); b.targetGraphic = Face(r, Control);
             b.onClick.AddListener(() => ShowPerson(p, Page.Orders));
-            var label = Rect("Name and health", r); Stretch(label, 9, 0, 7, 11);
+            var label = Rect("Name and health", r); Stretch(label, 9, 0, 7, 18);
             var track = Rect("Health bar", r); track.anchorMin = Vector2.zero; track.anchorMax = new Vector2(1, 0);
-            track.offsetMin = new Vector2(9, 6); track.offsetMax = new Vector2(-9, 12);
-            Background(track, Surface, false);
-            var fill = Rect("Current health", track); Stretch(fill);
-            rows.Add(new HudRow { Person = p, Label = Text(label, ""), Health = fill, Fill = Background(fill, Color.green, false) });
+            track.offsetMin = new Vector2(6, 3); track.offsetMax = new Vector2(-6, 21);
+            rows.Add(new HudRow { Person = p, Label = Fit(Text(label, "")), Fill = Meter(track, Color.green) });
         }
     }
 
@@ -208,8 +224,9 @@ internal static class PartyUI
     {
         ClearInspection();
         if (overlay) Remove(overlay.gameObject);
-        overlay = panel = body = packs = null; summary = null; selected = null; preview = null;
+        overlay = panel = body = packs = null; summary = followerGold = playerGold = null; selected = null; preview = null;
         followerList = playerList = null; packOffsets = Vector2.zero;
+        WatchPacks();
         sourceDialog = null;
         if (root && gameplayCanvas && root.parent != gameplayCanvas)
         {
@@ -227,93 +244,166 @@ internal static class PartyUI
     {
         Close();
         if (gameplayCanvas) Remove(gameplayCanvas.gameObject);
-        gameplayCanvas = root = hud = null; rows.Clear();
+        gameplayCanvas = root = hud = null; rows.Clear(); roster.Clear();
     }
     private static bool Near() => selected != null && selected.Actor && Player.Instance &&
         State.Near(selected.Actor, Player.Instance.transform, 3);
-    private static string Summary()
+    private static void UpdateSummary(bool force = false)
     {
+        if (!summary || selected == null) return;
         var p = selected;
-        return $"HP  {p.HP}/{p.LastMaxHP}     Gold  {p.Gold}     Bulk  {p.Pack.GetBulk():0.#}/{p.Pack.maxBulk:0.#}";
+        if (!force && p.HP == shownHP && p.LastMaxHP == shownMax && p.Gold == shownGold) return;
+        shownHP = p.HP; shownMax = p.LastMaxHP; shownGold = p.Gold;
+        summary.richText = Native;
+        summary.text = (p.Down ? "Downed     " : "") + $"HP  {p.HP}/{p.LastMaxHP}" +
+            (page == Page.Inventory ? "" : $"      {Gold(p.Gold)}      Bulk  {p.Pack.GetBulk():0.##}/{p.Pack.maxBulk}");
+    }
+    // Inventory events can fire more than once, mid-transfer. Refresh on the
+    // next display tick, after the pack entries and equipment agree.
+    private static void PackChanged() => packsDirty = true;
+    private static void WatchPacks()
+    {
+        if (watchedPlayer != null) watchedPlayer.OnInventoryChanged -= PackChanged;
+        if (watchedFollower != null) watchedFollower.OnInventoryChanged -= PackChanged;
+        watchedFollower = selected?.Pack;
+        watchedPlayer = selected != null ? Player.Instance.worldInventory.inventory : null;
+        if (watchedPlayer != null) watchedPlayer.OnInventoryChanged += PackChanged;
+        if (watchedFollower != null) watchedFollower.OnInventoryChanged += PackChanged;
+        shownWallet = watchedPlayer?.gold ?? 0;
+        packsDirty = false;
     }
     internal static void RefreshSkillBenefits()
     {
         if (Opened && (page == Page.Roster || selected?.Recruited == true)) Rebuild();
     }
+    private static void FitPanel()
+    {
+        panelWidth = root.rect.width;
+        float width = page == Page.Inventory ? 1200 : 880;
+        panel.anchorMin = panel.anchorMax = new Vector2(.5f, .5f);
+        panel.anchoredPosition = Vector2.zero;
+        panel.sizeDelta = new Vector2(Math.Min(panelWidth * .94f, width), 568);
+        if (page == Page.Orders || page == Page.Roster)
+        {
+            // Compact lists shrink to their rows. Large parties keep a scrollable viewport.
+            var layout = body.GetComponent<VerticalLayoutGroup>();
+            layout.CalculateLayoutInputHorizontal();
+            layout.CalculateLayoutInputVertical();
+            float chrome = page == Page.Roster ? 96 : 94 + (!nearLast || !string.IsNullOrEmpty(message) ? 30 : 0);
+            panel.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Min(510, chrome + layout.preferredHeight));
+        }
+    }
     private static void Rebuild()
     {
         if (!overlay) return;
+        UseInventoryStyle();
         if (followerList && playerList)
             packOffsets = new Vector2(followerList.content.anchoredPosition.y, playerList.content.anchoredPosition.y);
         followerList = playerList = null;
+        WatchPacks();
         if (page != Page.Inventory || !StillInPack()) ClearInspection();
+        if (page != Page.Equipment) preview = null;
         packs = details = null; inspectedButton = null;
         if (panel) Remove(panel.gameObject);
         panel = Rect("Party panel", overlay);
-        // Relative anchors keep the window and Close button on screen after a resize.
-        float margin = page == Page.Inventory ? .03f : .12f;
-        panel.anchorMin = new Vector2(margin, .15f); panel.anchorMax = new Vector2(1 - margin, .85f);
-        panel.offsetMin = panel.offsetMax = Vector2.zero;
-        Background(panel, Surface); Vertical(panel, 6);
-        panel.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(16, 16, 12, 12);
-        var heading = Row(panel, 39);
-        var title = Line(heading, selected == null ? "Party controls" : selected.Name, 38); title.fontSize = 24;
-        if (selected != null && !giftOnly) Button(heading, "Party", () => OpenRoster(), 76);
-        Button(heading, "Close", Close, 78);
-        if (page == Page.Roster)
+        Vertical(panel, 2);
+        var tabs = Row(panel);
+        tabs.GetComponent<HorizontalLayoutGroup>().spacing = 1;
+        if (selected != null && !giftOnly)
         {
-            var setting = Plugin.EquipmentInDialogue;
-            Button(panel, "NPC equipment in dialogue (" + (setting.Value ? "on" : "off") + ")", () =>
-            {
-                setting.Value = !setting.Value;
-                Rebuild();
-            }, chosen: setting.Value);
+            Button(tabs, "Party", () => OpenRoster());
+            foreach (var tab in new[] { Page.Orders, Page.Inventory, Page.Equipment })
+                Button(tabs, tab.ToString(), () => { if (page != tab) { page = tab; message = ""; Rebuild(); } }, chosen: tab == page);
         }
-        summary = null;
+        else
+        {
+            string title = giftOnly ? "Gift an item" : "Party controls";
+            var heading = Rect(title, tabs); Size(heading, 36); Frame(heading);
+            var label = Rect("Title", heading); Stretch(label);
+            Text(label, title, 21).alignment = TextAlignmentOptions.Center;
+        }
+        Button(tabs, "Close", Close, 100);
+
+        var frame = Rect("Party page", panel);
+        frame.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
+        Frame(frame, true); Vertical(frame, 3);
+        frame.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(6, 6, 5, 6);
+        summary = followerGold = playerGold = null;
         nearLast = Near(); downLast = selected?.Down ?? false;
         if (selected != null)
         {
-            summary = Line(panel, Summary());
-            if (!nearLast) Line(panel, "Move closer to exchange items or give orders.");
-            if (!giftOnly)
-            {
-                var tabs = Row(panel);
-                foreach (var tab in new[] { Page.Orders, Page.Inventory, Page.Equipment })
-                    Button(tabs, tab.ToString(), () => { page = tab; message = ""; Rebuild(); }, chosen: tab == page);
-            }
+            var heading = Row(frame, 34);
+            var title = Fit(TextField(heading, selected.Name, 21));
+            title.margin = new Vector4(8, 0, 0, 0);
+            summary = Fit(TextField(heading, "", 18));
+            summary.alignment = TextAlignmentOptions.Right;
+            summary.margin = new Vector4(0, 0, 8, 0);
+            UpdateSummary(true);
         }
-        var viewport = Rect("Page", panel);
+        var viewport = Rect("Page", frame);
         viewport.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
-        body = page == Page.Inventory ? viewport : Scroll(viewport);
+        body = page == Page.Inventory || page == Page.Equipment ? viewport : Scroll(viewport);
         switch (page)
         {
-            case Page.Roster:
-                var party = State.Save.People.Values.Where(p => p.Recruited).ToArray();
-                foreach (var p in party)
-                    Button(body, $"{p.Name}    {p.HP}/{p.LastMaxHP}    {(p.Down ? "Downed" : p.Order)}", () => ShowPerson(p, Page.Orders));
-                if (party.Length == 0) Line(body, "Talk to an NPC and choose Travel with me to recruit them.");
-                break;
+            case Page.Roster: Roster(frame); break;
             case Page.Inventory: Inventory(); break;
             case Page.Equipment: Equipment(); break;
             case Page.Orders: Orders(); break;
         }
-        if (!string.IsNullOrEmpty(message)) Line(panel, message);
+        if (selected != null && !nearLast) Notice(frame, "Move closer to exchange items or give orders.");
+        else if (!string.IsNullOrEmpty(message)) Notice(frame, message);
+        FitPanel();
+        if (details) FitInspector();
         if (page == Page.Inventory && packOffsets.sqrMagnitude > 0)
         {
-            // ScrollRect needs an active viewport to measure overflow after a rebuild.
-            if (!packs.gameObject.activeSelf) packs.gameObject.SetActive(true);
-            Canvas.ForceUpdateCanvases();
-            RestorePackOffset(followerList, packOffsets.x);
-            RestorePackOffset(playerList, packOffsets.y);
-            if (details) FitInspector();
+            // Rows have fixed heights and top pivots. Restore pixel offsets before
+            // layout so ScrollRect clamps them against the new bounds on its own pass.
+            followerList.content.anchoredPosition = new Vector2(0, packOffsets.x);
+            playerList.content.anchoredPosition = new Vector2(0, packOffsets.y);
         }
+    }
+    private static TextMeshProUGUI TextField(Transform parent, string text, float size)
+    {
+        var rect = Rect("Text", parent); Size(rect, 32, 0);
+        rect.GetComponent<LayoutElement>().flexibleWidth = 1;
+        return Text(rect, text, size);
+    }
+    private static void Notice(Transform parent, string text)
+    {
+        var label = Fit(Line(parent, text, 27));
+        label.alignment = TextAlignmentOptions.Center;
+        label.color = new Color(1, .88f, .53f);
+    }
+    private static void Roster(Transform frame)
+    {
+        int count = 0;
+        foreach (var p in State.Save.People.Values)
+        {
+            if (!p.Recruited) continue;
+            ++count;
+            var button = Button(body, $"{p.Name}    {p.HP}/{p.LastMaxHP}    {(p.Down ? "Downed" : p.Order)}", () => ShowPerson(p, Page.Orders), chosen: true);
+            var label = button.GetComponentInChildren<TextMeshProUGUI>();
+            label.text = p.Name; label.alignment = TextAlignmentOptions.Left;
+            label.rectTransform.offsetMax = new Vector2(-215, 0);
+            var status = Rect("Status", button.transform); Stretch(status, 0, 0, 10);
+            Text(status, $"{p.HP}/{p.LastMaxHP} HP     {(p.Down ? "Downed" : !p.Actor ? "Away" : p.Order)}", 18).alignment = TextAlignmentOptions.Right;
+        }
+        if (count == 0) Notice(body, "Talk to an NPC and choose Travel with me to recruit them.");
+        var setting = Plugin.EquipmentInDialogue;
+        Button(frame, "NPC equipment in dialogue (" + (setting.Value ? "on" : "off") + ")", () =>
+        {
+            setting.Value = !setting.Value;
+            Rebuild();
+        }, chosen: setting.Value);
     }
     private static void LocalButton(Transform parent, string label, Action action, float width = -1, bool enabled = true, bool chosen = false)
     {
         var owner = selected;
+        var view = panel;
         var b = Button(parent, label, () =>
         {
-            if (owner != selected || !Near()) { Rebuild(); return; }
+            if (!view || view != panel || !parent || !parent.gameObject.activeInHierarchy || owner != selected) return;
+            if (!Near()) { Rebuild(); return; }
             action();
             if (Opened) Rebuild();
         }, width, chosen);
@@ -332,17 +422,19 @@ internal static class PartyUI
             });
             return;
         }
-        LocalButton(body, "Guard me", () => p.Order = "Guard", chosen: p.Order == "Guard");
-        LocalButton(body, "Assist my target", () => p.Order = "Assist", chosen: p.Order == "Assist");
-        Line(body, p.Order == "Assist" ? "Fights the enemy you last attacked." : "Fights nearby threats and prioritizes an enemy attacking this follower.");
+        var orders = Row(body);
+        LocalButton(orders, "Guard me", () => p.Order = "Guard", chosen: p.Order == "Guard");
+        LocalButton(orders, "Assist my target", () => p.Order = "Assist", chosen: p.Order == "Assist");
+        Notice(body, p.Order == "Assist" ? "Fights the enemy you last attacked." : "Fights nearby threats and prioritizes an enemy attacking this follower.");
         LocalButton(body, "Keep my equipment choices  " + (p.Pinned ? "(on)" : "(off)"), () => p.Pinned = !p.Pinned, chosen: p.Pinned);
         var goldRow = Row(body);
-        Line(goldRow, $"Your gold  {Player.Instance.worldInventory.inventory.gold}");
+        playerGold = TextField(goldRow, $"  Your gold    {Gold(shownWallet)}", 18);
+        playerGold.richText = Native;
         var amount = Rect("Gold amount", goldRow); Size(amount, 36, 100);
         var field = amount.gameObject.AddComponent<TMP_InputField>();
-        field.targetGraphic = Background(amount, Control);
+        field.targetGraphic = Frame(amount, true);
         var value = Rect("Amount", amount); Stretch(value, 7, 0, 7, 0);
-        field.textViewport = amount; field.textComponent = Text(value, "1");
+        field.textViewport = amount; field.textComponent = Text(value, "1"); field.textComponent.alignment = TextAlignmentOptions.Center;
         field.contentType = TMP_InputField.ContentType.IntegerNumber; field.characterLimit = 10;
         field.SetTextWithoutNotify("1"); field.interactable = nearLast;
         LocalButton(goldRow, "Give gold", () => {
@@ -350,167 +442,6 @@ internal static class PartyUI
             else message = "Enter a positive amount you can give.";
         }, 100);
         LocalButton(body, "Return to your routine", () => { PartyApi.Dismiss(p.Actor); Close(); });
-    }
-    private static void Inventory()
-    {
-        var p = selected;
-        packs = Rect("Packs", body); Stretch(packs);
-        followerList = PackPane(p.Name + "’s pack", true);
-        playerList = PackPane("Your pack", false);
-        var wallet = Player.Instance.worldInventory.inventory;
-        foreach (var item in wallet.items.Where(i => PackEntry.IsVisibleName(i?.name)))
-        {
-            var row = Row(playerList.content);
-            InspectButton(row, item.name + (Player.Instance.IsItemEquipped(item) ? " (equipped)" : ""), item, wallet);
-            bool fits = p.Pack.CanAddItem(item);
-            LocalButton(row, "Give", () => Transfer(p, item, false), 66, fits);
-            if (!giftOnly) LocalButton(row, "Lend", () => Transfer(p, item, true), 66, fits);
-        }
-        if (playerList.content.childCount == 0) Line(playerList.content, "Empty");
-        foreach (var entry in p.Items.Where(e => e.Visible))
-        {
-            var row = Row(followerList.content);
-            if (entry.Item == null) { Line(row, entry.Name + " (content unavailable)"); continue; }
-            InspectButton(row, entry.Name + (entry.Slot != 0 ? " (equipped)" : entry.Loan ? " (loan)" : ""), entry.Item, p.Pack);
-            if (giftOnly) continue;
-            if (entry.Item.GetEquipmentSlotType() != EquipmentSlotType.NotEquipable)
-                LocalButton(row, entry.Slot == 0 ? "Equip" : "Unequip", () => {
-                    if (entry.Slot == 0) { preview = entry; page = Page.Equipment; }
-                    else { entry.Slot = 0; p.Pinned = true; p.Clamp(); }
-                }, 85);
-            if (entry.Loan) LocalButton(row, "Reclaim", () => {
-                if (p.Items.Contains(entry) && entry.Item.TryMoveItemToInventory(wallet))
-                { p.Items.Remove(entry); p.Clamp(); message = "Loan returned."; }
-                else message = "The loan could not be returned.";
-            }, 85);
-        }
-        if (followerList.content.childCount == 0) Line(followerList.content, "Empty");
-        if (inspected != null) ShowInspection();
-    }
-    private static bool StillInPack() => inspected != null && inspected.inventory == inspectedPack &&
-        inspectedPack != null && inspectedPack.ContainsItem(inspected);
-
-    private static void InspectButton(RectTransform row, string caption, Item item, Inventory owner)
-    {
-        Button button = null;
-        button = Button(row, caption, () =>
-        {
-            if (item.inventory != owner || !owner.ContainsItem(item)) { Rebuild(); return; }
-            if (inspected == item && details) return;
-            if (inspectedButton) inspectedButton.targetGraphic.color = Control;
-            inspected = item; inspectedPack = owner; inspectedButton = button;
-            button.targetGraphic.color = Accent;
-            ShowInspection();
-        }, chosen: item == inspected);
-        button.GetComponentInChildren<TextMeshProUGUI>().alignment = TextAlignmentOptions.MidlineLeft;
-        if (item == inspected) inspectedButton = button;
-    }
-
-    private static void ClearInspection()
-    {
-        if (details) Remove(details.gameObject);
-        if (packs) { Stretch(packs); packs.gameObject.SetActive(true); }
-        if (inspectedButton) inspectedButton.targetGraphic.color = Control;
-        inspected = null; inspectedPack = null; inspectedButton = null; details = null;
-    }
-
-    private static void ShowInspection()
-    {
-        if (details) Remove(details.gameObject);
-        details = Rect("Item details", body);
-        Background(details, new Color(.13f, .16f, .19f));
-        Vertical(details, 6);
-        details.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(10, 10, 6, 6);
-        var viewport = Rect("Item information", details);
-        viewport.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
-        var content = Scroll(viewport);
-        var name = DetailText(content, "Item name", inspected.GetFinalName(), 20);
-        name.fontStyle = FontStyles.Bold;
-        var art = Rect("Item artwork", content);
-        art.gameObject.AddComponent<PackItemPreview>().Show(inspected);
-        DetailText(content, "Bulk and value", $"Bulk  {inspected.bulk:0.##}     Value  {inspected.GetFinalValue()} gold");
-        DetailText(content, "Item description", inspected.GetFinalDescription());
-        Button(details, "Back to packs", ClearInspection);
-        FitInspector();
-    }
-
-    private static TextMeshProUGUI DetailText(Transform parent, string label, string value, float size = 17)
-    {
-        var text = Text(Rect(label, parent), value, size);
-        text.richText = true; text.enableWordWrapping = true; text.overflowMode = TextOverflowModes.Overflow;
-        return text;
-    }
-
-    private static void FitInspector()
-    {
-        // On a narrow window give details their own page, preserving both pack scroll positions.
-        bool sideBySide = panel.rect.width >= 1080;
-        if (packs.gameObject.activeSelf != sideBySide) packs.gameObject.SetActive(sideBySide);
-        packs.anchorMax = new Vector2(sideBySide ? .67f : 1f, 1);
-        details.anchorMin = new Vector2(sideBySide ? .67f : 0, 0); details.anchorMax = Vector2.one;
-        details.offsetMin = new Vector2(sideBySide ? 6 : 0, 0); details.offsetMax = Vector2.zero;
-    }
-
-    private static ScrollRect PackPane(string heading, bool left)
-    {
-        var pane = Rect(left ? "Follower pack" : "Player pack", packs);
-        pane.anchorMin = new Vector2(left ? 0 : .5f, 0);
-        pane.anchorMax = new Vector2(left ? .5f : 1, 1);
-        pane.offsetMin = new Vector2(left ? 0 : 5, 0);
-        pane.offsetMax = new Vector2(left ? -5 : 0, 0);
-        Background(pane, new Color(.13f, .16f, .19f), false);
-        Vertical(pane);
-        pane.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(8, 8, 5, 6);
-        Line(pane, heading, 30).fontStyle = FontStyles.Bold;
-        var viewport = Rect("Items", pane);
-        viewport.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
-        Scroll(viewport);
-        return viewport.GetComponent<ScrollRect>();
-    }
-    private static void RestorePackOffset(ScrollRect list, float offset)
-    {
-        float overflow = list.content.rect.height - list.viewport.rect.height;
-        list.verticalNormalizedPosition = overflow > 0 ? 1 - Mathf.Clamp01(offset / overflow) : 1;
-    }
-    private static void Transfer(Companion p, Item item, bool loan)
-    {
-        if (!p.Accept(item, loan)) { message = "Transfer could not be completed."; return; }
-        message = (loan ? "Lent " : "Gave ") + item.name + " to " + p.Name + ".";
-        if (DialogBox.Instance.isOpen && NeuralNPC.currentActiveDialogNeuralNPC == p.Actor)
-            p.Actor.QuietlyAddSystemDialog(Player.Instance.playerName + " " + message);
-    }
-    private static void Equipment()
-    {
-        var p = selected;
-        if (preview != null && p.Items.Contains(preview))
-        {
-            var shadow = new Companion { Actor = p.Actor, Recruited = p.Recruited, SkillBonuses = p.SkillBonuses,
-                Items = p.Items.Select(e => new PackEntry { Item = e.Item, Slot = e.Slot }).ToList() };
-            if (shadow.Equip(shadow.Items[p.Items.IndexOf(preview)], false))
-            {
-                Line(body, "With " + preview.Name);
-                ItemDescription(preview.Item);
-                foreach (var line in Stats.Describe(Stats.Read(shadow)).Split('\n')) Line(body, line);
-                LocalButton(body, "Equip " + preview.Name, () => { p.Equip(preview, true); preview = null; page = Page.Inventory; });
-            }
-        }
-        foreach (var line in Stats.Describe(Stats.Read(p)).Split('\n')) Line(body, line);
-        foreach (var slot in GearMods.Slots())
-        {
-            var entry = p.Items.FirstOrDefault(e => e.Slot == slot.Key && e.Visible);
-            if (slot.Key != (int)EquipmentSlotType.Fur || entry != null)
-            {
-                Line(body, slot.Value + "    " + (entry?.Name ?? "—"));
-                ItemDescription(entry?.Item);
-            }
-        }
-    }
-    private static void ItemDescription(Item item)
-    {
-        if (string.IsNullOrWhiteSpace(item?.description)) return;
-        var label = Text(Rect("Item description", body), item.description);
-        label.enableWordWrapping = true;
-        label.overflowMode = TextOverflowModes.Overflow;
     }
     internal static string DescribePack(Companion p)
     {

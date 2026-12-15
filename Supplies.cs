@@ -46,8 +46,11 @@ internal static class Supplies
     {
         var stats = Stats.Read(p);
         p.ApplyLimits(stats);
-        foreach (var e in p.Items.Where(e => e.Item != null).ToArray())
+        // Expiry and lantern breakage can remove the current entry.
+        for (int index = p.Items.Count - 1; index >= 0; --index)
         {
+            var e = p.Items[index];
+            if (e.Item == null) continue;
             var expiration = e.Item.GetItemComponent<ItemComponent_Expirable>();
             expiration?.OnPostProcessTurn();
             if (expiration != null && Fields.Read<int>(expiration, "turnsToExpire") <= 0 && Has<ItemComponent_Edible>(e.Item)) { p.Remove(e); continue; }
@@ -145,21 +148,34 @@ public static class CompanionShops
         Providers[shop.Id] = shop;
     }
     public static void Unregister(string id) => Providers.Remove(id);
-    internal static ICompanionShop Provider(NeuralNPC seller) => Providers.Values.FirstOrDefault(s => s.IsOpen(seller));
+    internal static ICompanionShop Provider(NeuralNPC seller)
+    {
+        foreach (var shop in Providers.Values)
+            if (shop.IsOpen(seller)) return shop;
+        return null;
+    }
 }
 
 internal static class Market
 {
-    internal static void Visit(NeuralNPC buyer, IReadOnlyList<NeuralNPC> vendors, IDictionary<NeuralNPC, ICompanionShop> providers)
+    internal static void Visit(Companion p, IReadOnlyList<NeuralNPC> vendors, IDictionary<NeuralNPC, ICompanionShop> providers)
     {
-        var seller = vendors.Where(v => v != buyer && State.Near(buyer, v.transform, 3))
-            .OrderBy(v => (buyer.transform.position - v.transform.position).sqrMagnitude).FirstOrDefault();
-        if (!seller || buyer.sleeping)
+        var buyer = p.Actor;
+        NeuralNPC seller = null;
+        if (buyer && !buyer.sleeping && vendors.Count != 0)
         {
-            if (State.Find(buyer, out var old)) { old.Visit = ""; old.VisitHandled = false; }
-            return;
+            var position = buyer.transform.position;
+            float closest = float.PositiveInfinity;
+            for (int i = 0; i < vendors.Count; ++i)
+            {
+                var vendor = vendors[i];
+                if (!vendor || vendor == buyer) continue;
+                float distance = (position - vendor.transform.position).sqrMagnitude;
+                if (distance >= closest || !State.Near(buyer, vendor.transform, 3)) continue;
+                seller = vendor; closest = distance;
+            }
         }
-        var p = State.Get(buyer);
+        if (!seller) { p.Visit = ""; p.VisitHandled = false; return; }
         if (p.Down || (p.Recruited && Enemy.allEnemies.Any(e => Combat.Threat(p, e)))) return;
         providers.TryGetValue(seller, out var provider);
         string id = State.Key(seller) + "|" + (provider?.Id ?? "shop");
@@ -178,15 +194,20 @@ internal static class Market
         var stock = provider != null ? provider.Stock(seller) : till?.items;
         if (stock == null) return;
         if (provider == null) SellSurplus(p, seller, till);
-        if (p.Gold <= 0) return;
-        var offer = stock.Where(i => PackEntry.IsVisibleName(i?.name) && p.Pack.CanAddItem(i)).Select(i => new
+        if (p.Gold <= 0 || p.Pack.items.Count >= p.Pack.maxItems) return;
+        float bulk = p.Pack.GetBulk();
+        (Item Item, int Price, float Score) offer = default;
+        foreach (var candidate in stock)
         {
-            Item = i,
-            Price = provider?.Price(seller, buyer, i) ?? i.GetFinalValue(),
-            Score = Score(p, i)
-        }).Where(o => o.Price > 0 && o.Price <= p.Gold && o.Score > 0)
-          .OrderByDescending(o => o.Score).ThenBy(o => o.Price).FirstOrDefault();
-        if (offer == null) return;
+            if (!PackEntry.IsVisibleName(candidate?.name) || candidate.inventory == p.Pack ||
+                (!p.Pack.allowEncumbered && bulk + candidate.bulk > p.Pack.maxBulk)) continue;
+            int price = provider?.Price(seller, buyer, candidate) ?? candidate.GetFinalValue();
+            if (price <= 0 || price > p.Gold) continue;
+            float score = Score(p, candidate);
+            if (score > offer.Score || (score == offer.Score && price < offer.Price))
+                offer = (candidate, price, score);
+        }
+        if (offer.Item == null || !p.Pack.CanAddItem(offer.Item)) return;
         if (provider == null)
         {
             if (!till.ContainsItem(offer.Item) || till.gold > int.MaxValue - offer.Price || !p.Accept(offer.Item, false)) return;
@@ -227,10 +248,13 @@ internal static class Market
     private static float Score(Companion p, Item i)
     {
         var slot = i.GetEquipmentSlotType();
-        var matching = p.Items.Where(e => e.Sprite == i.spriteName && e.Name == i.name &&
-            (e.Item?.GetItemComponent<ItemComponent_Charges>()?.HasCharge() ?? true)).ToList();
-        if (matching.Count > 0 && (p.Pinned || slot == EquipmentSlotType.NotEquipable ||
-            matching.Any(e => e.Item == null || GearScore(e.Item) >= GearScore(i)))) return 0;
+        foreach (var entry in p.Items)
+        {
+            if (entry.Sprite != i.spriteName || entry.Name != i.name ||
+                entry.Item?.GetItemComponent<ItemComponent_Charges>()?.HasCharge() == false) continue;
+            if (p.Pinned || slot == EquipmentSlotType.NotEquipable || entry.Item == null ||
+                GearScore(entry.Item) >= GearScore(i)) return 0;
+        }
         if (Supplies.Has<ItemComponent_LanternOil>(i))
         {
             var lamp = p.Items.FirstOrDefault(e => Supplies.Has<ItemComponent_Lantern>(e.Item));

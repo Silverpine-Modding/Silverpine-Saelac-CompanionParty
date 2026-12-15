@@ -7,6 +7,12 @@ internal static class DialogueScene
     internal static string Append(NeuralNPC npc, string environment)
     {
         if (!npc) return environment;
+        string scene = SpeakerScene(npc, environment);
+        return GroupAppearance.Append(npc, scene);
+    }
+
+    private static string SpeakerScene(NeuralNPC npc, string environment)
+    {
         string traits = NpcRacials.Describe(npc);
         if (traits.Length > 0) environment += "\n" + traits;
         bool tracked = State.Find(npc, out var person);

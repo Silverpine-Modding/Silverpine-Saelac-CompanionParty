@@ -76,38 +76,39 @@ internal sealed class EquipmentKnowledge : MonoBehaviour, INPCVisibleObjectAddit
             var npc = GetComponent<NeuralNPC>();
             string traits = NpcRacials.VisibleDescription(npc);
             if (!Plugin.EquipmentInDialogue.Value || !State.Find(npc, out var wearer)) return traits;
-            string equipment = Describe(wearer);
+            string equipment = Describe(wearer, observed: true);
             return equipment.Length == 0 || traits.Length == 0 ? equipment + traits : equipment + " " + traits;
         }
     }
 
-    internal static string Describe(Companion wearer)
+    internal static string Describe(Companion wearer, bool observed = false, bool compact = false)
     {
         if (!Plugin.EquipmentInDialogue.Value) return "";
         var lines = new List<string>();
         Dictionary<int, string> slots = null;
         string name = wearer.Actor.GetFinalName();
         BodyCoverage described = BodyCoverage.None;
+        var garments = new List<string>();
+        var equipped = wearer.Worn.Select(e => new KeyValuePair<EquipmentSlotType, Item>((EquipmentSlotType)e.Slot, e.Item));
         foreach (var entry in wearer.Worn.Where(e => e.Visible && e.Slot != (int)EquipmentSlotType.Fur).OrderBy(e => e.Slot))
         {
+            if (observed && !GearMods.IsLayerVisible((EquipmentSlotType)entry.Slot, equipped)) continue;
             Item item = entry.Item;
             if (entry.Slot == (int)EquipmentSlotType.Weapon)
             {
                 lines.Add($"{name} wields {item.name}.");
             }
+            else if (compact) garments.Add(item.name);
             else
             {
                 slots ??= GearMods.Slots();
                 string slot = slots.TryGetValue(entry.Slot, out var label) ? $" ({label})" : "";
                 lines.Add($"{name} wears {item.name}{slot}.");
             }
-            // GetVisibleString() substitutes the player's pronouns, even on someone else's gear.
-            string native = Fields.Read<string>(item.GetItemComponent<ItemComponent_SpecialVisibleClothing>(), "visibleString");
-            AddDetail(native);
-            string custom = GearMods.VisibleDetail(wearer, entry);
-            if (custom != native) AddDetail(custom);
-            if (!string.IsNullOrWhiteSpace(custom)) described |= GearMods.NativeCoverage(entry);
+            if (AddItemDetails(lines, name, wearer.Actor.pronouns, item, (EquipmentSlotType)entry.Slot, Worn))
+                described |= GearMods.NativeCoverage(entry);
         }
+        if (garments.Count > 0) lines.Insert(0, $"{name} wears {string.Join(", ", garments)}.");
         if (wearer.ManagesOutfit)
         {
             // Revealing uses the authored text in place of a generic line for that body area.
@@ -120,10 +121,22 @@ internal sealed class EquipmentKnowledge : MonoBehaviour, INPCVisibleObjectAddit
         }
         return string.Join(" ", lines);
 
+        Item Worn(EquipmentSlotType slot) => wearer.Wears(slot)?.Item;
+    }
+
+    internal static bool AddItemDetails(List<string> lines, string name, Pronouns pronouns, Item item,
+        EquipmentSlotType slot, System.Func<EquipmentSlotType, Item> worn)
+    {
+        // GetVisibleString() always substitutes the player's pronouns.
+        string native = Fields.Read<string>(item.GetItemComponent<ItemComponent_SpecialVisibleClothing>(), "visibleString");
+        AddDetail(native);
+        string custom = GearMods.VisibleDetail(item, slot, worn);
+        if (custom != native) AddDetail(custom);
+        return !string.IsNullOrWhiteSpace(custom);
+
         void AddDetail(string template)
         {
             if (template == null) return;
-            var pronouns = wearer.Actor.pronouns;
             string detail = template.Replace("%HE%", pronouns.He()).Replace("%HIM%", pronouns.Him())
                 .Replace("%HIS%", pronouns.His()).Replace("%NAME%", name).Trim();
             if (detail.Length == 0) return;

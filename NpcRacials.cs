@@ -71,16 +71,54 @@ internal static class NpcRacials
         return CreatorRegistry ? LegacyDescription(npc) : "";
     }
 
-    internal static string VisibleDescription(NeuralNPC npc) => SharedNpcApi && npc ? Observations(npc) : "";
+    internal static string VisibleDescription(NeuralNPC npc) => SharedNpcApi && npc ? Observations(npc, out _) : "";
+
+    internal static string GroupTraits(NeuralNPC npc, out bool hasAllure)
+    {
+        bool traitAllure;
+        string description = "";
+        if (SharedNpcApi) description = Observations(npc, out traitAllure);
+        else traitAllure = CreatorRegistry && LegacyAllure(npc);
+        hasAllure = traitAllure || (npc.TryGetComponent<StatusEffectsTarget>(out var effects) &&
+            effects.HasStatusEffectOfType<StatusEffect_Irresistible>());
+        return description;
+    }
+
+    internal static string VisiblePlayerTraits(Player player) => SharedNpcApi ? PlayerObservations(player) : "";
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string Observations(NeuralNPC npc)
+    private static string PlayerObservations(Player player)
     {
         var lines = new List<string>();
+        foreach (var trait in RacialTraits.GetRegistered())
+            if (!string.IsNullOrWhiteSpace(trait.NpcVisibleDescription) && RacialTraits.HasTrait(player.gameObject, trait.RacialId))
+                lines.Add(trait.NpcVisibleDescription.Replace("%NAME%", player.playerName));
+        return string.Join(" ", lines);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string Observations(NeuralNPC npc, out bool traitAllure)
+    {
+        traitAllure = false;
+        var lines = new List<string>();
         foreach (var trait in RacialTraits.GetForNpc(npc))
+        {
+            traitAllure |= typeof(StatusEffect_Irresistible).IsAssignableFrom(trait.EffectType);
             if (!string.IsNullOrWhiteSpace(trait.NpcVisibleDescription))
                 lines.Add(trait.NpcVisibleDescription.Replace("%NAME%", npc.GetFinalName()));
+        }
         return string.Join(" ", lines);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool LegacyAllure(NeuralNPC npc)
+    {
+        var selected = Selection(npc);
+        if (selected.Count == 0) return false;
+        foreach (var trait in RacialTraits.GetRegistered())
+            if (typeof(StatusEffect_Irresistible).IsAssignableFrom(trait.EffectType) &&
+                selected.Contains(trait.RacialId, StringComparer.Ordinal)) return true;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

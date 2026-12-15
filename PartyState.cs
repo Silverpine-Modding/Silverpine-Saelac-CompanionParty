@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using HarmonyLib;
 using Newtonsoft.Json;
 using UnityEngine;
 
@@ -149,11 +150,9 @@ public sealed class Companion
     }
     internal bool Accept(Item item, bool loan)
     {
-        if (!PackEntry.IsVisibleName(item?.name) || item.inventory == null || !item.inventory.ContainsItem(item) || !Pack.CanAddItem(item)) return false;
-        var player = Player.Instance;
-        if (player != null && item.inventory == player.worldInventory.inventory && player.IsItemEquipped(item))
-            player.UnequipItem(item);
-        if (!item.TryMoveItemToInventory(Pack)) return false;
+        if (!PackEntry.IsVisibleName(item?.name) || item.inventory == null || item.inventory == Pack ||
+            !item.inventory.ContainsItem(item) || !Pack.CanAddItem(item)) return false;
+        if (!PackTransfer.Move(item, Pack)) return false;
         item.RemoveItemComponentsOfType<ItemComponent_VendorItem>();
         Items.Add(new PackEntry { Item = item, Name = item.name, Sprite = item.spriteName, Loan = loan });
         return true;
@@ -178,6 +177,33 @@ public sealed class Companion
 
     internal static bool Conflicts(PackEntry a, int slotA, PackEntry b, int slotB) =>
         slotA == slotB || a.CoversSlot(slotB) || b.CoversSlot(slotA);
+}
+
+// Inventory.RemoveItem asks IsItemEquipped using serialized equality. Two
+// identical coats can otherwise unequip each other when one is given away.
+[HarmonyPatch(typeof(Player), nameof(Player.IsItemEquipped))]
+internal static class PackTransfer
+{
+    [ThreadStatic] private static Item movingSpare;
+
+    internal static bool Move(Item item, Inventory destination)
+    {
+        var player = Player.Instance;
+        if (!player || item.inventory != player.worldInventory.inventory ||
+            !player.equippedItems.TryGetValue(item.GetEquipmentSlotType(), out var worn) || worn == item)
+            return item.TryMoveItemToInventory(destination);
+        var previous = movingSpare;
+        movingSpare = item;
+        try { return item.TryMoveItemToInventory(destination); }
+        finally { movingSpare = previous; }
+    }
+
+    private static bool Prefix(Item item, ref bool __result)
+    {
+        if (movingSpare == null || item != movingSpare) return true;
+        __result = false;
+        return false;
+    }
 }
 
 public sealed class Campaign

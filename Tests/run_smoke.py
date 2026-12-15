@@ -129,7 +129,8 @@ def run():
                    "-nolog", "-logFile", str(directory / "unity-checks.log")]
             if label in ("rendered-native", "rendered-party"):
                 cmd.remove("-nographics")
-                cmd.extend(["-party-render-check", "-screen-width", "1280", "-screen-height", "720"])
+                cmd.extend(["-party-render-check", "-screen-width", os.getenv("PARTY_WIDTH", "1280"),
+                            "-screen-height", os.getenv("PARTY_HEIGHT", "720")])
             print("Starting", label, flush=True)
             with subprocess.Popen(cmd, cwd=directory,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as game:

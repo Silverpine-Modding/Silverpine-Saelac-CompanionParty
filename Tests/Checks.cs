@@ -202,40 +202,61 @@ public sealed partial class Checks : BaseUnityPlugin
         Check(PaneContains("Item details", spare.GetFinalDescription()), "Gift selection distinguishes two physical coats with the same name");
         Check(GameObject.Find("Item artwork").GetComponentInChildren<Image>()?.sprite == icon &&
             !GameObject.Find("Item model"), "An item with only a provider sprite shows its own icon");
+        Check(PartyButton("Give") && !GameObject.Find("Item details").GetComponentsInChildren<Button>().Any(b => b.name == "Lend"),
+            "Gift-only inspection cannot lend items");
         ClickPartyButton("Back to packs");
         ClickPartyButton(copies[0]);
         Check(PaneContains("Item details", sample.GetFinalName()) && PaneContains("Item details", sample.GetFinalDescription()) &&
             PaneContains("Item details", $"Bulk  1     Value  {sample.GetFinalValue()} gold") && wallet.ContainsItem(spare) && wallet.ContainsItem(sample),
             "Gift inspection displays the selected coat's wear, armor, description and value without transferring it");
+        var staleGift = PartyButton("Give");
+        var otherPack = new Inventory { owner = actor.gameObject };
+        Check(sample.TryMoveItemToInventory(otherPack), "Item moved to a third party while the gift panel was open");
+        staleGift.onClick.Invoke();
+        Check(otherPack.ContainsItem(sample) && !p.Pack.ContainsItem(sample) && !GameObject.Find("Item details"),
+            "An old Give action cannot transfer an item from a different inventory");
+        Check(sample.TryMoveItemToInventory(wallet), "Restored the coat to the player");
         spare.RemoveItemFromInventory();
+        PartyUI.Refresh();
+        Check(PaneContains("Player pack", sample.GetFinalName()), "External pack changes refresh the window");
         UnityEngine.Object.Destroy(icon);
         ClickPartyButton("Close");
         choices.Single(c => c.label == "Manage gear").callback();
         Check(PartyUI.Opened && PartyButton("Equipment") && Player.Instance.IsInputBlocked(), "Manage gear opens over the conversation and blocks player input");
-        Check(PaneContains("Player pack", "Travel coat") && PaneContains("Follower pack", "Empty") &&
+        Check(PaneContains("Player pack", sample.GetFinalName()) && PaneContains("Follower pack", "Empty") &&
             !PaneContains("Player pack", "HIDDEN_Fur") && !PaneContains("Follower pack", "HIDDEN_Fur") &&
             !p.Accept(hidden, true) && wallet.ContainsItem(hidden), "Each pack shows its owner's items and protects hidden racial items");
         ClickPartyButton("Travel coat");
-        // Narrow viewports dedicate the pack area to the inspector.
-        if (!GameObject.Find("Player pack")) ClickPartyButton("Back to packs");
         ClickPartyButton("Lend");
+        Check(!p.Accept(sample, false) && p.Items.Count(e => e.Item == sample) == 1, "An item already in the pack cannot be transferred twice");
         Check(!GameObject.Find("Item details"), "Transferring the inspected copy clears its old pack selection");
-        Check(PaneContains("Follower pack", "Travel coat (loan)") && PaneContains("Player pack", "Empty"), "Lending moves the item between the two displayed packs");
+        Check(PaneContains("Follower pack", sample.GetFinalName() + " (loan)") && PaneContains("Player pack", "Empty"), "Lending moves the item between the two displayed packs");
         ClickPartyButton("Travel coat (loan)");
         Check(PaneContains("Item details", sample.GetFinalDescription()) && p.Pack.ContainsItem(sample) && p.Wears(EquipmentSlotType.Chest) == null,
             "Inspecting a loan from the follower pack preserves its ownership and equipment slot");
-        ClickPartyButton("Back to packs");
         ClickPartyButton("Equip");
         Check(p.ManagesOutfit && actor.isNude, "Previewing a garment preserves the actual unloaded outfit until confirmed");
         using (PartySkillApi.Register("checks.preview", (_, member) => new PartySkillBonuses { AttackDamage = member == actor ? 3 : 0 }))
-            Check(GameObject.Find("Party window").GetComponentsInChildren<TextMeshProUGUI>().Count(t => t.text == "Attack damage +3") == 2,
+            Check(GameObject.Find("Attack damage").GetComponentsInChildren<TextMeshProUGUI>().Count(t => t.text == "+3") == 2,
                 "The current outfit and proposed outfit both show the custom follower's skill bonus");
         ClickPartyButton("Equip Travel coat");
         Check(p.Wears(EquipmentSlotType.Chest)?.Item == sample, "Gear panel lends and equips the exact item");
+        ClickPartyButton("Travel coat (equipped)");
         ClickPartyButton("Reclaim");
         Check(actor.isNude && SceneText(actor).Contains(p.Name + " is nude."), "Reclaiming the last worn loan updates the speaker's appearance");
-        Check(wallet.ContainsItem(sample) && p.Wears(EquipmentSlotType.Chest) == null && PaneContains("Player pack", "Travel coat"), "Panel returns a reclaimed loan to the player's side");
+        Check(wallet.ContainsItem(sample) && p.Wears(EquipmentSlotType.Chest) == null && PaneContains("Player pack", sample.GetFinalName()), "Panel returns a reclaimed loan to the player's side");
         sample.RemoveItemFromInventory(); hidden.RemoveItemFromInventory(); p.Items.Remove(savedTrait); p.Pinned = false;
+        var worn = Garment("Matching shirt", EquipmentSlotType.Chest);
+        var extra = Garment("Matching shirt", EquipmentSlotType.Chest);
+        wallet.TryAddItem(worn); wallet.TryAddItem(extra);
+        Player.Instance.equippedItems[EquipmentSlotType.Chest] = worn;
+        PartyUI.Refresh();
+        ClickPartyButton("Matching shirt");
+        ClickPartyButton("Lend");
+        Check(p.Pack.ContainsItem(extra) && Player.Instance.equippedItems[EquipmentSlotType.Chest] == worn &&
+            Player.Instance.IsItemEquipped(extra) == false, "Lending a matching spare leaves the original equipped");
+        Player.Instance.equippedItems.Remove(EquipmentSlotType.Chest);
+        worn.RemoveItemFromInventory(); p.Remove(p.Items.Single(e => e.Item == extra));
         ClickPartyButton("Equipment");
         Check(GameObject.Find("Companion Party UI").GetComponentsInChildren<TextMeshProUGUI>().Any(t => t.text.StartsWith("Chest ")),
             "Equipment tab displays the follower's equipment slots");
@@ -384,8 +405,19 @@ public sealed partial class Checks : BaseUnityPlugin
             CheckMenuOnTop(GenericListUI.Instance, hudGraphic);
         GenericListUI.Instance.Close();
         yield return null;
+        for (int i = 0; i < 10; i++) PartyUI.Refresh();
+        var timer = new System.Diagnostics.Stopwatch();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        timer.Start();
+        for (int i = 0; i < 500; i++) PartyUI.Refresh();
+        timer.Stop();
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        passed.Add($"HUD sample: 500 unchanged refreshes, {timer.Elapsed.TotalMilliseconds:0.###} ms, {allocated} managed bytes on the main thread");
+        Check(PartyButton(p.Name).targetGraphic == hudGraphic, "An unchanged HUD keeps its original controls");
+        Snapshot("hud", PartyButton(p.Name));
         ClickPartyButton(p.Name);
         yield return null; yield return null;
+        Snapshot("orders", PartyButton("Orders"));
         TextInputUI.Instance.Open("Menu layer check", _ => true, _ => { });
         yield return null; yield return null;
         var field = TextInputUI.Instance.GetComponentInChildren<TMP_InputField>();
@@ -403,6 +435,7 @@ public sealed partial class Checks : BaseUnityPlugin
         yield return null;
         ClickPartyButton("Equipment");
         yield return null; yield return null;
+        Snapshot("equipment", PartyButton("Equipment"));
         ClickPartyButton("Close");
         var box = DialogBox.Instance; NeuralNPC.currentActiveDialogNeuralNPC = actor;
         box.DisplayText("Hello.", _ => { }, new List<UpperButtonOption>());
@@ -415,21 +448,37 @@ public sealed partial class Checks : BaseUnityPlugin
         var gear = layout.GetComponentsInChildren<Button>().Single(b => b.GetComponentInChildren<TextMeshProUGUI>()?.text == "Manage gear");
         var wallet = player.worldInventory.inventory;
         var sword = ItemLibrary.GetItemByName("Iron Sword", true);
-        sword.name = "Inspection sword";
         wallet.TryAddItem(sword);
         wallet.items.Remove(sword); wallet.items.Insert(0, sword);
         bool loader = Chainloader.PluginInfos.ContainsKey(GearMods.Loader);
         var triangle = loader ? ItemLibrary.GetItemByName("Inspection Triangle", true) : null;
         if (triangle != null) { wallet.TryAddItem(triangle); wallet.items.Remove(triangle); wallet.items.Insert(1, triangle); }
-        for (int i = 0; i < 20; i++) p.Items.Add(new PackEntry { Name = "Stored item " + i });
         Check(gear.IsInteractable() && layout.GetComponent<CanvasGroup>().blocksRaycasts, "Manage gear is enabled in the open native conversation menu");
         ExecuteEvents.Execute(gear.gameObject, new PointerEventData(EventSystem.current), ExecuteEvents.pointerClickHandler);
         end = Time.realtimeSinceStartup + 5;
         while (!PartyUI.Opened && Time.realtimeSinceStartup < end) yield return null;
         Check(PartyUI.Opened, "Native conversation button and animation open the personal inventory");
         yield return null; yield return null;
+        if (Probe)
+        {
+            Snapshot("inventory", PartyButton("Inventory"));
+            ClickPartyButton("Sweetroll");
+            yield return null; yield return null;
+            Snapshot("food", PartyButton("Back to packs"));
+            ClickPartyButton("Back to packs");
+        }
+        for (int i = 0; i < 20; i++) p.Items.Add(new PackEntry { Name = "Stored item " + i });
+        p.Pack.UpdateEncumbered();
+        PartyUI.Refresh();
+        yield return null; yield return null;
         var left = GameObject.Find("Follower pack").GetComponentInChildren<ScrollRect>();
         var right = GameObject.Find("Player pack").GetComponentInChildren<ScrollRect>();
+        var itemFace = PartyButton(sword.name);
+        var prefab = Fields.Read<GameObject>(InventoryUI.Instance, "ItemFieldPrefab");
+        Check(PartyLayout.Native && ((Image)itemFace.targetGraphic).sprite == prefab.GetComponent<Image>().sprite &&
+            itemFace.GetComponentInChildren<TextMeshProUGUI>().font == prefab.GetComponentInChildren<TextMeshProUGUI>().font &&
+            PaneContains("Player pack", sword.GetSuffixes(1)) && left.verticalScrollbar && right.verticalScrollbar,
+            "Both packs use Silverpine's inventory artwork, font, weight and price formatting, and scrollbars");
         var l = new Vector3[4]; var r = new Vector3[4];
         left.viewport.GetWorldCorners(l); right.viewport.GetWorldCorners(r);
         Check(l[0].x >= 0 && l[2].x < r[0].x && r[2].x <= Screen.width && Mathf.Abs(l[2].y - r[2].y) < 1 &&
@@ -461,11 +510,22 @@ public sealed partial class Checks : BaseUnityPlugin
             inspection = CheckRotatingPreview(triangle);
             while (inspection.MoveNext()) yield return inspection.Current;
             ClickPartyButton("Back to packs");
-            triangle.RemoveItemFromInventory();
         }
         yield return null; yield return null;
         Check(!GameObject.Find("Party item preview stage") && Mathf.Abs(left.content.anchoredPosition.y - leftY) < 1 &&
             Mathf.Abs(right.content.anchoredPosition.y - rightY) < 1, "Closing inspection releases the 3D stage and preserves both pack scroll positions");
+        p.Gold++;
+        PartyUI.Refresh();
+        Check(left && left.isActiveAndEnabled && PaneContains("Follower pack", p.Gold + InventoryUI.GOLD_SPRITE),
+            "A gold change updates the purse without rebuilding the list");
+        p.Pack.UpdateEncumbered();
+        PartyUI.Refresh();
+        yield return null; yield return null;
+        left = GameObject.Find("Follower pack").GetComponentInChildren<ScrollRect>();
+        Check(Mathf.Abs(left.content.anchoredPosition.y - leftY) < 1,
+            $"After an external inventory refresh the pack keeps its scroll position ({leftY} to {left.content.anchoredPosition.y})");
+        p.Gold--;
+        triangle?.RemoveItemFromInventory();
         sword.RemoveItemFromInventory();
         p.Items.RemoveAll(e => e.Name.StartsWith("Stored item "));
         var outfitCheck = CheckPortraits(actor, p, player, box);
@@ -480,6 +540,7 @@ public sealed partial class Checks : BaseUnityPlugin
         yield return null;
         Check(Silverpine.ModdingTools.InventoryModTools.TryOpen(Plugin.Id + ".controls") && PartyUI.Opened, "Installed Inventory Mods entry opens the roster");
         yield return null; yield return null;
+        Snapshot("roster", PartyButton("Close"));
         DebugUI.Instance.ShowDebugOptions();
         yield return null; yield return null;
         var debugButton = GenericListUI.Instance.GetComponentsInChildren<Button>()
@@ -589,6 +650,59 @@ public sealed partial class Checks : BaseUnityPlugin
             "Visible NPCs observe the wearer's current coverage");
         Check(observed.IndexOf(p.Name + " wields Test weapon", StringComparison.OrdinalIgnoreCase) >= 0 &&
             !observed.Contains(journal.name), "A nearby speaker sees the named wearer's weapon and cannot see inside their pack");
+        var priorGroup = NeuralNPC.multiDialogParticipants;
+        var effects = actor.GetComponent<StatusEffectsTarget>() ?? actor.gameObject.AddComponent<StatusEffectsTarget>();
+        var npcAllure = new StatusEffect_Irresistible();
+        var playerAllure = new StatusEffect_Irresistible();
+        try
+        {
+            NeuralNPC.multiDialogParticipants = new List<NeuralNPC> { actor, witness };
+            string baseline = SceneText(witness);
+            effects.AddStatusEffect(npcAllure, 4, quiet: true);
+            var groupPrompt = witness.GetCombinedPrompt(new List<NeuralNPC.DialogElement>(), false);
+            while (!groupPrompt.IsCompleted) yield return null;
+            string groupText = groupPrompt.GetAwaiter().GetResult();
+            int groupStart = groupText.IndexOf("People " + witness.GetFinalName() + " can see in this conversation", StringComparison.Ordinal);
+            Check(groupStart >= 0 && groupText.Substring(groupStart).Contains(p.Name + " wields Test weapon.") &&
+                !groupText.Contains(journal.name), "The native group reply prompt foregrounds the other speaker's live appearance and keeps their pack private");
+            string npcPull = $"For some reason, {witness.GetFinalName()} finds {p.Name} irresistible.";
+            string playerPull = $"For some reason, {witness.GetFinalName()} finds {player.playerName} irresistible.";
+            string withAllure = SceneText(witness);
+            Check(groupText.Contains(npcPull) && !groupText.Contains(playerPull) && npcAllure.remainingTurns == 4 &&
+                withAllure.IndexOf(npcPull, StringComparison.Ordinal) == withAllure.LastIndexOf(npcPull, StringComparison.Ordinal) &&
+                withAllure.Replace("\n" + npcPull, "") == baseline,
+                "NPC Allure adds exactly the base game's attraction sentence to the group prompt");
+            Check(!SceneText(actor).Contains(p.Name + " finds " + p.Name + " irresistible."),
+                "Switching to the Allure wearer never makes them react to themselves");
+            var shirt = Garment("Cobalt travelling shirt", EquipmentSlotType.Chest);
+            player.worldInventory.inventory.TryAddItem(shirt);
+            Check(p.Accept(shirt, false) && p.Equip(p.Items.Single(e => e.Item == shirt), true) &&
+                SceneText(witness).Split('\n').Any(line => line.StartsWith("- " + p.Name + " ", StringComparison.Ordinal) && line.Contains(shirt.name)),
+                "A newly equipped garment appears in the group's next prompt");
+            p.Remove(p.Items.Single(e => e.Item == shirt));
+            Check(!SceneText(witness).Contains(shirt.name), "Removing a garment clears it from the next group appearance");
+            Plugin.EquipmentInDialogue.Value = false;
+            player.statusEffectsTarget.AddStatusEffect(playerAllure, 4, quiet: true);
+            var toggled = witness.GetCombinedPrompt(new List<NeuralNPC.DialogElement>(), false);
+            while (!toggled.IsCompleted) yield return null;
+            string both = toggled.GetAwaiter().GetResult();
+            Check(both.IndexOf(weapon.name, StringComparison.OrdinalIgnoreCase) < 0,
+                "Disabling NPC equipment omits the weapon from both group and nearby observations");
+            Check(both.Contains(npcPull) && both.Contains(playerPull), "Simultaneous NPC and player Allure retain their own named reactions with gear knowledge off");
+            effects.ReduceRemainingTurns(npcAllure, 4);
+            var expired = witness.GetCombinedPrompt(new List<NeuralNPC.DialogElement>(), false);
+            while (!expired.IsCompleted) yield return null;
+            string playerOnly = expired.GetAwaiter().GetResult();
+            Check(!playerOnly.Contains(npcPull) && playerOnly.Contains(playerPull),
+                "When NPC Allure expires the next reply only has the player's native Allure reaction");
+        }
+        finally
+        {
+            effects.RemoveStatusEffect(npcAllure);
+            player.statusEffectsTarget.RemoveStatusEffect(playerAllure);
+            NeuralNPC.multiDialogParticipants = priorGroup;
+            Plugin.EquipmentInDialogue.Value = true;
+        }
         var far = followers[1].Actor.GetCombinedPrompt(new List<NeuralNPC.DialogElement>(), false);
         while (!far.IsCompleted) yield return null;
         Check(far.GetAwaiter().GetResult().IndexOf(weapon.name, StringComparison.OrdinalIgnoreCase) < 0, "An out-of-sight NPC receives no equipment observation");
@@ -1282,6 +1396,8 @@ public sealed partial class Checks : BaseUnityPlugin
                 CheckPlayerParity(hero, outfit, "an under-top with the current providers");
                 Check(!EquipmentKnowledge.Describe(outfit).Contains("blue ribbon"), "Underlayer detail follows the provider's visibility rule");
                 EquipTestItem("coat");
+                Check(EquipmentKnowledge.Describe(outfit, observed: true, compact: true).Contains("Party Check Underlayer") == revealing,
+                    "Group appearance exposes the underlayer through a configured open coat and hides it under an opaque coat");
                 Check(EquipmentKnowledge.Describe(outfit).Contains("blue ribbon circles her sleeve") == revealing,
                     "A configured open outer garment shows the NPC's underlayer detail");
                 CheckPlayerParity(hero, outfit, "outer and inner layers together");
@@ -1290,6 +1406,8 @@ public sealed partial class Checks : BaseUnityPlugin
                 Check(outfit.Covered.HasFlag(BodyCoverage.Waist) && !EquipmentKnowledge.Describe(outfit).Contains("uncovered below the waist"),
                     "An unconfigured under-waist keeps its normal coverage");
                 EquipTestItem("mantle");
+                if (revealing) Check(!EquipmentKnowledge.Describe(outfit, observed: true, compact: true).Contains("Party Check Underlayer"),
+                    "An opaque custom-slot mantle hides the underlayer from other participants");
                 CheckPlayerParity(hero, outfit, "a custom back garment with explicit coverage");
                 Check(outfit.Covered.HasFlag(BodyCoverage.Chest), "An opaque garment retains coverage beside an open garment");
                 var layers = outfit.Worn.ToDictionary(e => e, e => e.Slot);
